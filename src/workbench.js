@@ -1,0 +1,168 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { config, log } from './config.js';
+import { getProject, listProjects, saveSpec, issueApproval, projectDir, formatArtifacts, artifactPath, readQa } from './store.js';
+import { styleList, styleStats } from './styles.js';
+import { loadVerdict, loadFixPlan, resolveTaste, listComparisons } from './director.js';
+import { writeJson, fileExists, safeJoin } from './util.js';
+
+const PUBLIC = path.resolve('public');
+
+function json(res, obj, status = 200) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+
+async function serveStatic(res, rel) {
+  const clean = String(rel || '').replace(/^\/+/, '');
+  const p = safeJoin(PUBLIC, clean === '' ? 'index.html' : clean);
+  if (!(await fileExists(p))) { json(res, { error: 'not found' }, 404); return; }
+  const ext = path.extname(p);
+  const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg' };
+  res.writeHead(200, { 'Content-Type': types[ext] || 'application/octet-stream' });
+  fs.createReadStream(p).pipe(res);
+}
+
+async function serveArtifact(res, p) {
+  if (!(await fileExists(p))) { json(res, { error: 'artifact not found', path: p }, 404); return; }
+  const st = await fsp.stat(p);
+  const ext = path.extname(p).toLowerCase();
+  const types = { '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.gif': 'image/gif', '.png': 'image/png', '.jpg': 'image/jpeg', '.json': 'application/json', '.wav': 'audio/wav' };
+  const headers = { 'Content-Type': types[ext] || 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+  const range = res.req?.headers?.range;
+  if (range) {
+    const m = /bytes=(\d*)-(\d*)/.exec(range);
+    if (m) {
+      const start = m[1] ? Number(m[1]) : 0;
+      const end = m[2] ? Number(m[2]) : st.size - 1;
+      if (start >= st.size || end < start) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); res.end(); return; }
+      headers['Content-Range'] = `bytes ${start}-${end}/${st.size}`;
+      headers['Content-Length'] = end - start + 1;
+      res.writeHead(206, headers);
+      fs.createReadStream(p, { start, end }).pipe(res);
+      return;
+    }
+  }
+  headers['Content-Length'] = st.size;
+  res.writeHead(200, headers);
+  fs.createReadStream(p).pipe(res);
+}
+
+async function readBody(req) {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  if (!chunks.length) return {};
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+export async function startWorkbench() {
+  if (config.noWorkbench) { log('workbench disabled'); return null; }
+  const server = http.createServer(async (req, res) => {
+    res.req = req;
+    try {
+      const u = new URL(req.url, `http://${config.host}:${config.port}`);
+      const p = u.pathname;
+
+      if (p === '/' || p === '/index.html' || p === '/app.js' || p === '/style.css') return await serveStatic(res, p);
+
+      if (p === '/api/health') return json(res, { ok: true, workspace: config.workspace, version: '0.1.0' });
+
+      if (p === '/api/projects') {
+        const projects = await listProjects();
+        return json(res, { projects });
+      }
+
+      if (p === '/api/styles') {
+        return json(res, await styleList({
+          keyword: u.searchParams.get('keyword') || undefined,
+          series: u.searchParams.get('series') || undefined,
+          limit: Number(u.searchParams.get('limit') || 60)
+        }));
+      }
+
+      if (p === '/api/styles/stats') return json(res, await styleStats());
+
+      const m = p.match(/^\/api\/projects\/([^/]+)\/(spec|qa|approve|file|detail)$/);
+      if (m) {
+        const [, id, action] = m;
+        if (action === 'spec') {
+          if (req.method === 'GET') {
+            const { spec } = await getProject(id);
+            return json(res, spec);
+          }
+          if (req.method === 'PUT') {
+            const body = await readBody(req);
+            const meta = await getProject(id);
+            await saveSpec(id, body, 'Spec edited in workbench');
+            await writeJson(path.join(projectDir(id), 'project.json'), { ...meta, updatedAt: new Date().toISOString() });
+            return json(res, { ok: true });
+          }
+        }
+        if (action === 'qa' && req.method === 'GET') return json(res, await readQa(id) || { status: 'no-qa' });
+        if (action === 'approve' && req.method === 'POST') {
+          const body = await readBody(req);
+          const meta = await getProject(id);
+          const token = await issueApproval(id, body.revision || meta.revision);
+          log('approved', id, body.revision || meta.revision);
+          return json(res, { ok: true, approvalToken: token, revision: body.revision || meta.revision });
+        }
+        if (action === 'file' && req.method === 'GET') {
+          const rel = String(u.searchParams.get('path') || '').replace(/^\/+/, '');
+          const p2 = safeJoin(projectDir(id), rel);
+          return await serveArtifact(res, p2);
+        }
+        if (action === 'detail' && req.method === 'GET') {
+          const meta = await getProject(id);
+          const qa = await readQa(id);
+          const rev = meta.revision;
+          const artifacts = await formatArtifacts(id, rev);
+          const reviewsDir = path.join(projectDir(id), 'reviews', rev);
+          let reviewFiles = [];
+          try {
+            reviewFiles = (await fsp.readdir(reviewsDir)).map(name => ({ name, path: `reviews/${rev}/${name}` }));
+          } catch { /* no evidence yet */ }
+          const verdict = await loadVerdict(id, rev);
+          const fixPlan = await loadFixPlan(id, rev);
+          const taste = await resolveTaste(id, meta.spec || {});
+          const p0 = (verdict?.findings || []).filter(f => f.severity === 'P0');
+          const directorWarning = verdict && (!verdict.ship || p0.length)
+            ? { verdict: verdict.verdict, ship: !!verdict.ship, p0: p0.length, message: p0.length ? `导演评审发现 ${p0.length} 个 P0 问题` : '导演建议再改一版' }
+            : null;
+          return json(res, {
+            project: { id: meta.id, title: meta.title, stage: meta.stage, revision: rev, updatedAt: meta.updatedAt },
+            spec: meta.spec,
+            qa,
+            artifacts,
+            stills: artifacts.filter(a => a.name.startsWith('still_')).map(a => ({
+              name: a.name,
+              path: `renders/${rev}/${a.name}`
+            })),
+            contact: qa?.contactSheet || artifactPath(id, rev, 'contact.png'),
+            review: {
+              preview: artifacts.some(a => a.name === 'preview.mp4') ? `renders/${rev}/preview.mp4` : null,
+              waveform: artifacts.some(a => a.name === 'waveform.png') ? `renders/${rev}/waveform.png` : null,
+              audio: artifacts.find(a => a.name === 'audio.wav') ? `renders/${rev}/audio.wav` : null
+            },
+            director: { verdict, fixPlan, taste: taste.merged, files: reviewFiles, warning: directorWarning, comparisons: await listComparisons(id) },
+            historyPath: path.join(projectDir(id), 'history/decisions.md')
+          });
+        }
+      }
+
+      return json(res, { error: 'unknown endpoint', path: p }, 404);
+    } catch (e) {
+      log('workbench error', e.message);
+      return json(res, { error: e.message, code: e.code }, 500);
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(config.port, config.host, resolve);
+  });
+  log(`workbench at http://${config.host}:${config.port}`);
+  return server;
+}

@@ -1,0 +1,8 @@
+node_modules/
+*.log
+.DS_Store
+codevideo-workspace/
+.env
+.env.*
+renders/
+deliverables/

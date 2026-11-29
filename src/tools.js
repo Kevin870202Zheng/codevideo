@@ -1,0 +1,908 @@
+import path from 'node:path';
+import fsp from 'node:fs/promises';
+import { z } from 'zod';
+import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { config, log } from './config.js';
+import {
+  createProject, getProject, listProjects, saveMeta, saveSpec, advanceStage,
+  nextRevision, appendDecision, writeProjectFile, readProjectFile, projectFileExists,
+  projectDir, issueApproval, checkApproval, artifactPath, formatArtifacts, readQa, saveQa
+} from './store.js';
+import { loadLibrary, styleList, styleRead, styleRecommend, styleStats } from './styles.js';
+import { compileScene } from './compiler.js';
+import { validateScene, patchScene } from './validator.js';
+import { renderStills, jobs, makeContactSheet, synthWav } from './renderer.js';
+import { qaReport, qaDiff, attachFrameHashes, beautyReport } from './qa.js';
+import { compileScore, snapTime } from './score.js';
+import { saveBrand, loadBrand, listBrands, applyBrand, normalizeBrandKey } from './brand.js';
+import { extractReference, directionFromReference } from './reference.js';
+import { ensureSamples, listSamples } from './samples.js';
+import {
+  buildEvidence, readRubric, readTells, VERDICT_TEMPLATE,
+  saveVerdict as persistVerdict, loadVerdict,
+  saveTaste, loadTaste, listTastes, resolveTaste,
+  makeFixPlan, saveFixPlan, loadFixPlan, scopeDiff,
+  readBenchmarks, benchmarkDials,
+  buildComparison, saveComparisonResult, loadComparisonResult, listComparisons
+} from './director.js';
+import { setPath, getPath, truncate, now, humanBytes, makeId } from './util.js';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+
+const NEXT = {
+  brief: ['reference.extract', 'style.recommend', 'style.read', 'brand.memory'],
+  styled: ['plan.storyboard', 'look.presets'],
+  storyboarded: ['scene.build', 'spec.set', 'score.set', 'look.set', 'score.preview'],
+  built: ['preview.stills', 'scene.validate', 'render.estimate', 'score.preview'],
+  previewed: ['render.estimate', 'spec.set', 'scene.patch', 'look.set', 'score.set'],
+  estimated: ['render.start'],
+  rendering: ['render.status'],
+  qa: ['qa.report', 'qa.beauty', 'director.evidence', 'director.review', 'director.verdict', 'director.fixplan', 'director.taste', 'director.compare', 'director.benchmarks', 'preview.stills', 'scene.patch', 'spec.set', 'look.set', 'score.set'],
+  revising: ['scene.validate', 'render.estimate'],
+  delivered: ['project.fork', 'feedback.note', 'brand.memory', 'samples.list']
+};
+
+const LOOK_PRESETS = {
+  cinematic: { grade: { highlights: '#FFE1AE', shadows: '#0B1C33', intensity: 0.16, blackLift: 0.018 }, bloom: 0.18, halation: 0.22, chromatic: 0.28, dof: 0.22, grain: 0.05, vignette: 0.34, camera: { zoom: 0.012, panX: 0.004, panY: 0.003, roll: 0.0015 } },
+  clean: { grade: { highlights: '#FFFFFF', shadows: '#101820', intensity: 0.06, blackLift: 0.01 }, bloom: 0.05, halation: 0.04, chromatic: 0.08, dof: 0.05, grain: 0.018, vignette: 0.14, camera: { zoom: 0.004 } },
+  noir: { grade: { highlights: '#D9E4FF', shadows: '#05070C', intensity: 0.2, blackLift: 0.008 }, bloom: 0.1, halation: 0.06, chromatic: 0.18, dof: 0.32, grain: 0.085, vignette: 0.5, camera: { zoom: 0.018, panX: 0.006, roll: 0.002 } },
+  gold: { grade: { highlights: '#FFE563', shadows: '#241205', intensity: 0.2, blackLift: 0.02 }, bloom: 0.26, halation: 0.3, chromatic: 0.24, dof: 0.18, grain: 0.04, vignette: 0.32, camera: { zoom: 0.01, panY: 0.004 } }
+};
+
+function scoreFromShots(spec, preset = 'cinematic') {
+  const shots = spec.shotOrder?.length
+    ? spec.shotOrder.map(id => ({ id, ...(spec.shots?.[id] || {}) }))
+    : Object.entries(spec.shots || {}).map(([id, s]) => ({ id, ...s }));
+  const palette = {
+    cinematic: { chords: ['Am9', 'Fmaj7', 'Cmaj9', 'G6'], layers: ['pad', 'kick', 'bass', 'hat', 'shaker', 'arp', 'snare'], energy: 0.78, swing: 0.08 },
+    drive: { chords: ['Am', 'F', 'C', 'G'], layers: ['pad', 'kick', 'bass', 'hat', 'shaker', 'pluck', 'snare'], energy: 0.9, swing: 0.04 },
+    ambient: { chords: ['Am9', 'Fmaj9', 'Cmaj9'], layers: ['pad', 'sub', 'pluck'], energy: 0.38, swing: 0 }
+  };
+  const p = palette[preset] || palette.cinematic;
+  const duration = Number(spec.duration || 15);
+  const sections = shots.length
+    ? shots.map((s, i) => ({
+        t: Number(s.start || 0),
+        chords: [p.chords[i % p.chords.length]],
+        layers: i === 0 ? p.layers.filter(l => !['kick', 'snare'].includes(l)).concat(['riser']) : p.layers,
+        energy: Number((p.energy * (i === 0 ? 0.7 : 1)).toFixed(2))
+      }))
+    : [{ t: 0, chords: [p.chords[0]], layers: p.layers, energy: p.energy }];
+  return {
+    bpm: Number(spec.bpm || 100), swing: p.swing, humanize: 0.008, align: 'bar',
+    transition: { riser: true, impact: true },
+    fx: { reverb: 0.24, delay: 0.08, sidechain: 0.32, saturation: 0.14, widen: 0.28 },
+    master: { target: -16, tp: -1.5, lra: 11 },
+    sections, outro: true
+  };
+}
+
+function pack(obj, images = []) {
+  return {
+    content: [
+      { type: 'text', text: JSON.stringify(obj, null, 2) },
+      ...images.map(i => ({ type: 'image', data: i.data, mimeType: i.mimeType || 'image/jpeg' }))
+    ]
+  };
+}
+
+function imageBlocks(stills) {
+  return (stills || []).slice(0, 4).map(s => ({ data: s.data, mimeType: s.mimeType }));
+}
+
+function previewSize(spec, longEdge = 960) {
+  const a = spec?.aspect || '16:9';
+  if (a === '9:16') return { width: Math.round(longEdge * 9 / 16), height: longEdge };
+  if (a === '1:1') return { width: longEdge, height: longEdge };
+  if (a === '4:3') return { width: longEdge, height: Math.round(longEdge * 3 / 4) };
+  return { width: longEdge, height: Math.round(longEdge * 9 / 16) };
+}
+
+function wrap(fn) {
+  return async (args) => {
+    try {
+      return await fn(args);
+    } catch (e) {
+      return {
+        isError: true,
+        content: [{
+          type: 'text',
+          text: JSON.stringify({
+            ok: false,
+            code: e.code || 'TOOL_ERROR',
+            message: e.message,
+            fix: e.fix || 'Check tool arguments and call project.get to see the current stage.'
+          }, null, 2)
+        }]
+      };
+    }
+  };
+}
+
+function withNext(id, extra = {}) {
+  return { ...extra, nextTools: NEXT[extra.stage] || [] };
+}
+
+function estimateFor(spec, profile = {}) {
+  const fps = Number(profile.fps || spec.fps || 30);
+  const duration = Number(spec.duration || 15);
+  const resolution = profile.resolution || spec.resolution || '1080p';
+  const resolutionFactor = resolution === '4K' ? 3 : resolution === '720p' ? 0.5 : 1;
+  const tempoFactor = /紧凑|fast|tense/.test(String(spec.stylePrompt || '')) ? 1.2 : 1;
+  const perFrame = /^(A|B|C|D|E|F|G|L|V|X)/.test(spec.styleIds?.[0] || '') ? 0.22 : 0.10;
+  const render = duration * fps * resolutionFactor * tempoFactor * perFrame;
+  const type = spec.audio?.type || 'bgm';
+  const audio = type === 'none' ? 0 : type === 'voice' ? 40 + duration * 1.2 : type === 'sfx' ? 10 : type === 'voice+bgm' ? 55 + duration * 1.2 : 15;
+  const total = 35 + render + audio + 12;
+  return {
+    seconds: Math.round(total),
+    range: [Math.round(total * 0.8), Math.round(total * 1.3)],
+    frames: duration * fps,
+    breakdown: { setup: 35, render: Math.round(render), audio: Math.round(audio), encode: 12 },
+    profile: { fps, duration, resolution },
+    note: 'Estimate from local Chromium + FFmpeg benchmarks on a single machine. Render is local and costs no model tokens.'
+  };
+}
+
+async function makeStoryboard(id, brief, variants = 3) {
+  const meta = await getProject(id);
+  const spec = meta.spec;
+  const clean = String(brief || spec.brief || spec.title || '一个想法').trim();
+  const parts = clean.split(/[。！？!?；;\n]+/).map(s => s.trim()).filter(Boolean);
+  const fallback = parts.length < 2 ? clean.split(/[，,、]+/).map(s => s.trim()).filter(Boolean) : parts;
+  const segments = (fallback.length ? fallback : [clean]).slice(0, 8);
+  const duration = Number(spec.duration || 15);
+  const step = duration / segments.length;
+  const cameras = ['slow-push', 'orbit', 'whip-pan', 'morph', 'tilt-down', 'dolly-in', 'iris', 'hold'];
+  const shots = {};
+  const order = [];
+  segments.forEach((seg, i) => {
+    const sid = `s${String(i + 1).padStart(2, '0')}`;
+    order.push(sid);
+    shots[sid] = {
+      start: Number((i * step).toFixed(2)),
+      end: Number(((i + 1) * step).toFixed(2)),
+      text: seg.slice(0, 42),
+      caption: i === 0 ? spec.title : '',
+      camera: cameras[i % cameras.length],
+      emphasis: i === segments.length - 1 ? '收束' : ''
+    };
+  });
+  const threeAngles = [
+    `讲法 A · 顺序说明：${segments[0]} → 逐步展开 → 给出结论`,
+    `讲法 B · 问题驱动：先抛出疑问「为什么会这样？」→ 拆解 → 回答`,
+    `讲法 C · 画面先行：用一个连续变形的核心形状贯穿全片，文字只做节拍点`
+  ].slice(0, Math.max(1, Math.min(3, variants)));
+  spec.shots = shots;
+  spec.shotOrder = order;
+  spec.threeAngles = threeAngles;
+  await saveSpec(id, spec, 'Storyboard scaffold created deterministically; agent should refine it.');
+  await advanceStage(id, 'storyboarded');
+  return {
+    storyboard: { shots, shotOrder: order, bpm: spec.bpm },
+    threeAngles,
+    note: 'This is a scaffold, not generated prose. Your agent should improve wording, camera and beats before scene.build.'
+  };
+}
+
+export async function registerTools(server) {
+  const srv = server instanceof McpServer ? server : new McpServer({ name: 'codevideo', version: '0.1.0' });
+
+  srv.registerTool('project.create', {
+    description: 'Create a new code-video project workspace with an initial spec. No model is called.',
+    inputSchema: {
+      title: z.string().describe('Video title'),
+      brief: z.string().describe('What the video should say/do, in the user\'s own words'),
+      aspect: z.enum(['16:9', '9:16', '1:1', '4:3']).optional(),
+      duration: z.number().min(2).max(config.maxDuration).optional(),
+      fps: z.number().min(12).max(60).optional(),
+      resolution: z.enum(['720p', '1080p', '4K']).optional(),
+      bpm: z.number().min(40).max(200).optional(),
+      styleIds: z.array(z.string()).optional(),
+      audio: z.object({ type: z.enum(['none', 'bgm', 'sfx', 'voice', 'voice+bgm']).optional(), music: z.string().optional() }).optional()
+    }
+  }, wrap(async (a) => {
+    const r = await createProject(a);
+    log('created', r.projectId);
+    return pack(withNext(r.projectId, { ...r, stage: 'brief' }));
+  }));
+
+  srv.registerTool('project.get', {
+    description: 'Get a compact project state snapshot: stage, revision, spec summary, artifacts, QA summary.',
+    inputSchema: { projectId: z.string(), include: z.array(z.enum(['spec', 'qa', 'history', 'artifacts'])).optional() }
+  }, wrap(async ({ projectId, include = [] }) => {
+    const meta = await getProject(projectId);
+    const qa = include.includes('qa') ? await readQa(projectId) : null;
+    const out = {
+      projectId, title: meta.title, stage: meta.stage, revision: meta.revision,
+      spec: include.includes('spec') ? meta.spec : {
+        title: meta.spec.title, brief: meta.spec.brief, aspect: meta.spec.aspect,
+        duration: meta.spec.duration, styleIds: meta.spec.styleIds, shotCount: meta.spec.shotOrder?.length || 0
+      },
+      qa,
+      history: include.includes('history') ? await readProjectFile(projectId, 'history/decisions.md').catch(() => '') : undefined,
+      artifacts: include.includes('artifacts') ? await formatArtifacts(projectId, meta.revision) : undefined,
+      nextTools: NEXT[meta.stage] || []
+    };
+    return pack(out);
+  }));
+
+  srv.registerTool('project.fork', {
+    description: 'Fork a project into an A/B variant, copying spec, scene and decisions.',
+    inputSchema: { projectId: z.string(), name: z.string().optional() }
+  }, wrap(async ({ projectId, name }) => {
+    const src = projectDir(projectId);
+    const id = makeId('p');
+    await fsp.cp(src, projectDir(id), { recursive: true });
+    const meta = JSON.parse(await fsp.readFile(path.join(projectDir(id), 'project.json'), 'utf8'));
+    meta.id = id; meta.title = name || `${meta.title} (fork)`; meta.stage = 'brief'; meta.updatedAt = now();
+    await fsp.writeFile(path.join(projectDir(id), 'project.json'), JSON.stringify(meta, null, 2));
+    return pack(withNext(id, { projectId: id, forkedFrom: projectId, stage: 'brief' }));
+  }));
+
+  srv.registerTool('style.list', {
+    description: 'Search the 341-style library. Returns compact metadata and thumbnail availability.',
+    inputSchema: {
+      category: z.string().optional(), series: z.string().optional(), keyword: z.string().optional(),
+      availableOnly: z.boolean().optional(), limit: z.number().min(1).max(341).optional()
+    }
+  }, wrap(async (a) => pack(await styleList(a))));
+
+  srv.registerTool('style.read', {
+    description: 'Read one style: prompt template, palette hints, still image path, license and upstream.',
+    inputSchema: { styleId: z.string() }
+  }, wrap(async ({ styleId }) => pack(await styleRead(styleId))));
+
+  srv.registerTool('style.recommend', {
+    description: 'Retrieval-based style recommendation from the brief. No model; scores tags/descriptions/fit.',
+    inputSchema: { brief: z.string(), aspect: z.string().optional(), topK: z.number().min(1).max(20).optional() }
+  }, wrap(async (a) => pack(await styleRecommend(a))));
+
+  srv.registerTool('plan.storyboard', {
+    description: 'Create a deterministic storyboard scaffold from the brief: shots, timings, camera moves and three narration angles.',
+    inputSchema: { projectId: z.string(), brief: z.string().optional(), variants: z.number().min(1).max(3).optional() }
+  }, wrap(async ({ projectId, brief, variants = 3 }) => pack(withNext(projectId, { projectId, ...(await makeStoryboard(projectId, brief, variants)) }))));
+
+  srv.registerTool('spec.set', {
+    description: 'Fine-grained edit of one spec field (e.g. shots.s03.caption, bpm, constraints.safeInset). Creates a new revision.',
+    inputSchema: { projectId: z.string(), path: z.string(), value: z.any() }
+  }, wrap(async ({ projectId, path: p, value }) => {
+    const meta = await getProject(projectId);
+    const spec = JSON.parse(JSON.stringify(meta.spec));
+    const before = getPath(spec, p);
+    setPath(spec, p, value);
+    await saveSpec(projectId, spec, `spec.set ${p}: ${JSON.stringify(before)} -> ${JSON.stringify(value)}`);
+    const rev = await nextRevision(projectId, `spec.set ${p}`);
+    let preview = [];
+    if (await projectFileExists(projectId, 'scene/index.html')) {
+      try { preview = imageBlocks(await renderStills(projectId, [Number(spec.duration || 15) * 0.5], { ...previewSize(spec, 640), save: true })); } catch (e) { log('preview skipped:', e.message); }
+    }
+    return pack(withNext(projectId, { projectId, revision: rev, path: p, before, after: value, stage: meta.stage, preview }), preview);
+  }));
+
+  srv.registerTool('scene.build', {
+    description: 'Build the scene program. mode=template compiles spec into deterministic code; mode=custom accepts agent-written HTML and validates it.',
+    inputSchema: {
+      projectId: z.string(),
+      mode: z.enum(['template', 'custom']).default('template'),
+      code: z.string().optional().describe('Required for custom mode: full HTML with window.__ready and window.renderAt(t)')
+    }
+  }, wrap(async ({ projectId, mode = 'template', code }) => {
+    const meta = await getProject(projectId);
+    const spec = meta.spec;
+    let source;
+    if (mode === 'custom') {
+      if (!code) throw Object.assign(new Error('custom mode requires code'), { code: 'CODE_REQUIRED' });
+      source = code;
+      spec.sceneMode = 'custom';
+    } else {
+      let style = null;
+      if (spec.styleIds?.[0]) { try { style = await styleRead(spec.styleIds[0]); } catch { /* optional */ } }
+      source = compileScene(spec, { style, width: spec.aspect === '9:16' ? 1080 : spec.aspect === '1:1' ? 1080 : 1920, height: spec.aspect === '9:16' ? 1920 : spec.aspect === '1:1' ? 1080 : 1080 });
+      spec.sceneMode = 'template';
+    }
+    await writeProjectFile(projectId, 'scene/index.html', source);
+    await saveSpec(projectId, spec, `scene.build(${mode})`);
+    const validation = await validateScene(projectId);
+    if (!validation.ok) {
+      return pack({ projectId, ok: false, validation, fix: 'Fix the listed errors and call scene.build(mode:"custom", code) again.' });
+    }
+    await advanceStage(projectId, 'built');
+    const d = Number(spec.duration || 15);
+    const stills = await renderStills(projectId, [d * 0.15, d * 0.5, d * 0.85], { ...previewSize(spec, 640), save: true });
+    await makeContactSheet(projectId, stills.map(s => s.path), artifactPath(projectId, meta.revision, 'contact.png'));
+    await advanceStage(projectId, 'previewed');
+    return pack(withNext(projectId, {
+      projectId, ok: true, mode, validation: { ok: true, warnings: validation.warnings, anchors: validation.anchors.length },
+      previewPaths: stills.map(s => s.path), stage: 'previewed'
+    }), imageBlocks(stills));
+  }));
+
+  srv.registerTool('scene.validate', {
+    description: 'Static + runtime validation: forbidden non-deterministic APIs, renderAt contract, semantic anchors, double-render hash check.',
+    inputSchema: { projectId: z.string() }
+  }, wrap(async ({ projectId }) => pack(await validateScene(projectId))));
+
+  srv.registerTool('scene.patch', {
+    description: 'Fine-grained scene edit by semantic anchor (shotId/elementId) or literal match. Creates a new revision and returns preview frames.',
+    inputSchema: {
+      projectId: z.string(),
+      target: z.object({
+        shotId: z.string().optional(), elementId: z.string().optional(),
+        file: z.string().optional(), match: z.string().optional()
+      }),
+      op: z.enum(['replace', 'insert', 'delete', 'whole']).default('replace'),
+      content: z.string().default('')
+    }
+  }, wrap(async ({ projectId, target, op = 'replace', content = '' }) => {
+    const patched = await patchScene(projectId, { target, op, content });
+    await writeProjectFile(projectId, patched.rel, patched.content);
+    const validation = await validateScene(projectId);
+    const rev = await nextRevision(projectId, `scene.patch ${target.shotId || target.match || patched.rel}`);
+    await advanceStage(projectId, 'built');
+    let preview = [];
+    if (validation.ok) {
+      const d = Number((await getProject(projectId)).spec.duration || 15);
+      preview = imageBlocks(await renderStills(projectId, [d * 0.5], { ...previewSize((await getProject(projectId)).spec, 640), save: true }));
+      await advanceStage(projectId, 'previewed');
+    }
+    return pack(withNext(projectId, { projectId, revision: rev, file: patched.rel, validation, stage: validation.ok ? 'previewed' : 'built' }), preview);
+  }));
+
+  srv.registerTool('preview.stills', {
+    description: 'Render specific times to JPEG frames. Returns image blocks so the agent can actually see its own output.',
+    inputSchema: { projectId: z.string(), times: z.array(z.number()).optional(), contactSheet: z.boolean().optional() }
+  }, wrap(async ({ projectId, times }) => {
+    const meta = await getProject(projectId);
+    const d = Number(meta.spec.duration || 15);
+    const ts = times?.length ? times : [d * 0.15, d * 0.5, d * 0.85];
+    const stills = await renderStills(projectId, ts, { ...previewSize(meta.spec, 960), save: true });
+    const contact = await makeContactSheet(projectId, stills.map(s => s.path), artifactPath(projectId, meta.revision, 'contact.png'));
+    return pack({ projectId, revision: meta.revision, contactSheet: contact, frames: stills.map(({ t, path, sha256: h }) => ({ t, path, sha256: h })) }, imageBlocks(stills));
+  }));
+
+  srv.registerTool('render.estimate', {
+    description: 'Estimate render time for the current spec/profile before spending time on a full render.',
+    inputSchema: { projectId: z.string(), profile: z.object({ fps: z.number().optional(), resolution: z.enum(['720p', '1080p', '4K']).optional() }).optional() }
+  }, wrap(async ({ projectId, profile = {} }) => {
+    const { spec } = await getProject(projectId);
+    const est = estimateFor(spec, profile);
+    await advanceStage(projectId, 'estimated');
+    return pack(withNext(projectId, { projectId, ...est, stage: 'estimated' }));
+  }));
+
+  srv.registerTool('render.start', {
+    description: 'Start an async local render job. Prefer low-res/short preview first; full render is frame-by-frame Chromium + FFmpeg.',
+    inputSchema: {
+      projectId: z.string(),
+      range: z.tuple([z.number(), z.number()]).optional(),
+      profile: z.object({
+        fps: z.number().optional(), resolution: z.enum(['720p', '1080p', '4K']).optional(),
+        quality: z.enum(['standard', 'high']).optional(),
+        motionBlur: z.boolean().optional()
+      }).optional(),
+      requireApproval: z.boolean().optional(),
+      approvalToken: z.string().optional()
+    }
+  }, wrap(async ({ projectId, range, profile = {}, requireApproval = false, approvalToken }) => {
+    if (requireApproval && !(await checkApproval(projectId, null, approvalToken))) {
+      throw Object.assign(new Error('Human approval required. Ask the user to confirm in the web workbench, then pass approvalToken.'), { code: 'APPROVAL_REQUIRED' });
+    }
+    const rev = await nextRevision(projectId, 'render');
+    const jobId = jobs.start({ id: projectId, revision: rev, range, profile });
+    await advanceStage(projectId, 'rendering');
+    return pack(withNext(projectId, { projectId, revision: rev, jobId, status: 'queued', stage: 'rendering', nextTools: ['render.status'] }));
+  }));
+
+  srv.registerTool('render.status', {
+    description: 'Poll an async render job. Returns progress, ETA and final artifact paths when done.',
+    inputSchema: { jobId: z.string() }
+  }, wrap(async ({ jobId }) => {
+    const j = jobs.status(jobId);
+    if (j.status === 'done') {
+      await advanceStage(j.projectId, 'qa');
+      const hashes = jobs.hashes(jobId);
+      if (hashes) await attachFrameHashes(j.projectId, j.revision, hashes);
+    }
+    return pack(withNext(j.projectId, { ...j, stage: j.status === 'done' ? 'qa' : 'rendering' }));
+  }));
+
+  srv.registerTool('qa.report', {
+    description: 'Machine QA: black/frozen frames, safe zone, loudness, determinism, contact sheet and explicit notVerified list.',
+    inputSchema: { projectId: z.string(), revision: z.string().optional(), jobId: z.string().optional(), fast: z.boolean().optional() }
+  }, wrap(async ({ projectId, revision, jobId, fast = false }) => {
+    let rev = revision;
+    let hashes = null;
+    if (jobId) {
+      const j = jobs.status(jobId);
+      rev = j.revision;
+      hashes = jobs.hashes(jobId);
+    }
+    const report = await qaReport(projectId, { revision: rev, frameHashes: hashes, fast });
+    if (hashes && report.status !== 'no-video') await attachFrameHashes(projectId, rev || (await getProject(projectId)).revision, hashes);
+    return pack({ projectId, ...report, nextTools: report.status === 'pass' ? ['deliver.export'] : ['preview.stills', 'scene.patch', 'spec.set'] });
+  }));
+
+  srv.registerTool('qa.diff', {
+    description: 'Compare two revisions frame-by-frame; shows which shots actually changed.',
+    inputSchema: { projectId: z.string(), a: z.string(), b: z.string() }
+  }, wrap(async (a) => pack(await qaDiff(a.projectId, a.a, a.b))));
+
+  srv.registerTool('deliver.export', {
+    description: 'Export final artifacts. Requires a human approvalToken issued by the web workbench.',
+    inputSchema: {
+      projectId: z.string(), revision: z.string().optional(),
+      formats: z.array(z.enum(['mp4', 'mov', 'gif', 'webm'])).optional(),
+      approvalToken: z.string().describe('Token from the workbench Approve button')
+    }
+  }, wrap(async ({ projectId, revision, formats = ['mp4'], approvalToken }) => {
+    const meta = await getProject(projectId);
+    const rev = revision || meta.revision;
+    if (!(await checkApproval(projectId, rev, approvalToken))) {
+      throw Object.assign(new Error('Valid human approvalToken required for export. Open the workbench and approve this revision.'), { code: 'APPROVAL_REQUIRED' });
+    }
+    const src = artifactPath(projectId, rev, 'out.mp4');
+    if (!(await projectFileExists(projectId, path.relative(meta.dir, src)))) {
+      throw Object.assign(new Error('No out.mp4 at this revision'), { code: 'NO_ARTIFACT' });
+    }
+    const outDir = path.join(meta.dir, 'deliverables', rev);
+    await fsp.mkdir(outDir, { recursive: true });
+    const artifacts = [];
+    for (const fmt of formats) {
+      const target = path.join(outDir, `final_${rev}.${fmt}`);
+      if (fmt === 'mp4') await fsp.copyFile(src, target);
+      else {
+        const { findFfmpeg } = await import('./config.js');
+        await exec(findFfmpeg(), ['-y', '-v', 'error', '-i', src, target]);
+      }
+      const st = await fsp.stat(target);
+      artifacts.push({ format: fmt, path: target, bytes: st.size, human: humanBytes(st.size) });
+    }
+    const manifest = await buildManifest(projectId, rev, artifacts);
+    await fsp.writeFile(path.join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+    await advanceStage(projectId, 'delivered');
+    return pack(withNext(projectId, { projectId, revision: rev, artifacts, manifest: path.join(outDir, 'manifest.json'), stage: 'delivered' }));
+  }));
+
+  srv.registerTool('deliver.manifest', {
+    description: 'Licensing/provenance manifest for a revision: styles, licenses, upstream, fonts, generation method.',
+    inputSchema: { projectId: z.string(), revision: z.string().optional() }
+  }, wrap(async ({ projectId, revision }) => pack(await buildManifest(projectId, revision, []))));
+
+  srv.registerTool('feedback.note', {
+    description: 'Record human taste feedback into history/decisions.md for future iterations.',
+    inputSchema: { projectId: z.string(), revision: z.string().optional(), note: z.string(), author: z.string().optional() }
+  }, wrap(async ({ projectId, revision, note, author = 'human' }) => {
+    await appendDecision(projectId, `[${author}${revision ? '@' + revision : ''}] ${note}`);
+    return pack({ projectId, savedTo: path.join(projectDir(projectId), 'history/decisions.md'), ok: true });
+  }));
+
+  async function applySpecChange(projectId, note, mutator, previewAt = null) {
+    const meta = await getProject(projectId);
+    const spec = JSON.parse(JSON.stringify(meta.spec || {}));
+    mutator(spec);
+    await saveSpec(projectId, spec, note);
+    const revision = await nextRevision(projectId, note);
+    let preview = [];
+    if (previewAt != null && await projectFileExists(projectId, 'scene/index.html')) {
+      try { preview = imageBlocks(await renderStills(projectId, [previewAt], { ...previewSize(spec, 640), save: true })); }
+      catch (e) { log('preview skipped:', e.message); }
+    }
+    return { revision, stage: meta.stage, preview };
+  }
+
+  srv.registerTool('look.presets', {
+    description: 'List built-in cinematic look presets (grade, bloom, halation, camera, grain).',
+    inputSchema: {}
+  }, wrap(async () => pack({ ok: true, presets: LOOK_PRESETS })));
+
+  srv.registerTool('look.set', {
+    description: 'Set the declarative look layer. Applied to every frame at render time; no scene rewrite needed. Creates a revision.',
+    inputSchema: {
+      projectId: z.string(),
+      preset: z.enum(['cinematic', 'clean', 'noir', 'gold']).optional(),
+      path: z.string().default('look'),
+      value: z.any().optional()
+    }
+  }, wrap(async ({ projectId, preset, path: p = 'look', value }) => {
+    const chosen = preset ? LOOK_PRESETS[preset] : value;
+    if (chosen === undefined) throw Object.assign(new Error('Provide preset or value'), { code: 'LOOK_MISSING' });
+    const meta = await getProject(projectId);
+    const at = Number(meta.spec?.duration || 15) * 0.35;
+    const r = await applySpecChange(projectId, `look.set ${preset || p}`, spec => setPath(spec, p, chosen), at);
+    return pack(withNext(projectId, { projectId, ...r, path: p, look: chosen }), r.preview);
+  }));
+
+  srv.registerTool('score.set', {
+    description: 'Set the declarative musical score. Sections map to shots; align snaps cuts to the BPM grid. Creates a revision.',
+    inputSchema: {
+      projectId: z.string(),
+      preset: z.enum(['cinematic', 'drive', 'ambient']).optional(),
+      path: z.string().default('score'),
+      value: z.any().optional()
+    }
+  }, wrap(async ({ projectId, preset, path: p = 'score', value }) => {
+    const meta = await getProject(projectId);
+    const chosen = preset ? scoreFromShots(meta.spec || {}, preset) : value;
+    if (chosen === undefined) throw Object.assign(new Error('Provide preset or value'), { code: 'SCORE_MISSING' });
+    const r = await applySpecChange(projectId, `score.set ${preset || p}`, spec => setPath(spec, p, chosen), Number(meta.spec?.duration || 15) * 0.35);
+    return pack(withNext(projectId, { projectId, ...r, path: p, score: chosen }), r.preview);
+  }));
+
+  srv.registerTool('score.preview', {
+    description: 'Compile and synthesise the score to a WAV for listening before a full render. No video render.',
+    inputSchema: { projectId: z.string(), revision: z.string().optional() }
+  }, wrap(async ({ projectId, revision }) => {
+    const meta = await getProject(projectId);
+    const rev = revision || meta.revision;
+    const score = meta.spec?.score || scoreFromShots(meta.spec || {}, 'cinematic');
+    const compiled = compileScore(score, Number(meta.spec?.duration || 15), Number(meta.spec?.bpm || 100));
+    const out = artifactPath(projectId, rev, 'score_preview.wav');
+    await fsp.mkdir(path.dirname(out), { recursive: true });
+    await fsp.writeFile(out, synthWav(compiled.events, Number(meta.spec?.duration || 15), 44100, compiled.fx));
+    return pack({ projectId, revision: rev, path: out, events: compiled.count, sections: compiled.sections, fx: compiled.fx, master: compiled.master, sampleEvents: compiled.events.slice(0, 6), note: 'Raw preview; full render applies two-pass loudnorm mastering.' });
+  }));
+
+  srv.registerTool('qa.beauty', {
+    description: 'Heuristic visual-taste check: luminance, contrast, saturation, frame variety and cut/beat alignment. Rules, not a model.',
+    inputSchema: { projectId: z.string(), revision: z.string().optional() }
+  }, wrap(async ({ projectId, revision }) => {
+    const meta = await getProject(projectId);
+    const rev = revision || meta.revision;
+    const video = artifactPath(projectId, rev, 'out.mp4');
+    const qa = await readQa(projectId, rev) || {};
+    const report = await beautyReport(video, meta.spec || {}, qa.frameHashes || []);
+    qa.beauty = report;
+    qa.beautyGeneratedAt = now();
+    await saveQa(projectId, rev, qa);
+    return pack(withNext(projectId, { projectId, revision: rev, ...report, savedTo: path.relative(meta.dir, artifactPath(projectId, rev, 'qa.json')) }));
+  }));
+
+  srv.registerTool('brand.memory', {
+    description: 'Save / load / list / apply a brand’s approved look + score across future videos.',
+    inputSchema: {
+      action: z.enum(['save', 'load', 'list', 'apply']),
+      projectId: z.string().optional(),
+      name: z.string().optional(),
+      key: z.string().optional(),
+      look: z.any().optional(),
+      score: z.any().optional(),
+      palette: z.array(z.string()).optional(),
+      fonts: z.array(z.string()).optional(),
+      notes: z.string().optional()
+    }
+  }, wrap(async ({ action, projectId, name, key, look: lk, score: sc, palette = [], fonts = [], notes = '' }) => {
+    if (action === 'save') {
+      const b = await saveBrand({ name, key, look: lk, score: sc, palette, fonts, notes });
+      return pack({ ok: true, action, brand: b });
+    }
+    if (action === 'load') return pack({ ok: true, action, brand: await loadBrand(name || key) });
+    if (action === 'list') return pack({ ok: true, action, brands: await listBrands() });
+    if (!projectId) throw Object.assign(new Error('projectId required for apply'), { code: 'PROJECT_REQUIRED' });
+    const meta = await getProject(projectId);
+    const { spec, brand } = await applyBrand(projectId, name || key, meta.spec || {});
+    await saveSpec(projectId, spec, `brand.memory apply ${brand.name}`);
+    const revision = await nextRevision(projectId, `brand.memory apply ${brand.name}`);
+    return pack(withNext(projectId, { ok: true, action, projectId, revision, brand: { key: brand.key, name: brand.name }, applied: { look: !!brand.look, score: !!brand.score } }));
+  }));
+
+  srv.registerTool('reference.extract', {
+    description: 'Extract palette / fonts / theme colour from a brand website and turn them into look + score direction.',
+    inputSchema: {
+      url: z.string(),
+      projectId: z.string().optional(),
+      apply: z.boolean().default(false)
+    }
+  }, wrap(async ({ url, projectId, apply }) => {
+    const ref = await extractReference(url, projectId || undefined);
+    const direction = directionFromReference(ref, { bpm: projectId ? Number((await getProject(projectId)).spec?.bpm || 100) : 100 });
+    if (apply && projectId) {
+      const meta = await getProject(projectId);
+      const spec = JSON.parse(JSON.stringify(meta.spec || {}));
+      spec.look = direction.look;
+      spec.score = direction.score;
+      spec.references = [...(spec.references || []), { url, extractedAt: ref.extractedAt, palette: direction.palette, fonts: direction.fonts }];
+      await saveSpec(projectId, spec, `reference.extract ${ref.hostname}`);
+      const revision = await nextRevision(projectId, `reference.extract ${ref.hostname}`);
+      return pack({ ok: true, projectId, revision, reference: ref, direction, applied: true });
+    }
+    return pack({ ok: true, reference: ref, direction, applied: false });
+  }));
+
+  srv.registerTool('samples.list', {
+    description: 'List the CC0 one-shot sample library (generated in code, no third-party audio).',
+    inputSchema: { ensure: z.boolean().default(false) }
+  }, wrap(async ({ ensure }) => {
+    if (ensure) await ensureSamples();
+    const lib = await listSamples();
+    if (!lib.files.length) {
+      await ensureSamples();
+      return pack(await listSamples());
+    }
+    return pack(lib);
+  }));
+
+  srv.registerTool('director.evidence', {
+    description: 'Build the critic evidence package for a revision: hook sheet, beat sheet, phone sheet, transition strips, waveform, measured QA and brief.',
+    inputSchema: { projectId: z.string(), revision: z.string().optional() }
+  }, wrap(async ({ projectId, revision }) => {
+    const r = await buildEvidence(projectId, revision || undefined);
+    const images = [];
+    for (const name of ['hook.jpg', 'beats.jpg', 'phone.jpg']) {
+      try {
+        const buf = await fsp.readFile(path.join(r.dir, name));
+        images.push({ data: buf.toString('base64'), mimeType: 'image/jpeg' });
+      } catch { /* optional sheet */ }
+    }
+    const files = r.files.map(f => ({ ...f, path: path.relative(projectDir(projectId), path.join(r.dir, f.name)) }));
+    return pack(withNext(projectId, { projectId, revision: r.revision, dir: r.dir, files, evidence: r.evidence }), images);
+  }));
+
+  srv.registerTool('director.review', {
+    description: 'Get the independent-director critic brief, vendored MIT rubric and a blank verdict template. The connected agent fills it in fresh context, then calls director.verdict.',
+    inputSchema: { projectId: z.string(), revision: z.string().optional() }
+  }, wrap(async ({ projectId, revision }) => {
+    const meta = await getProject(projectId);
+    const rev = revision || meta.revision;
+    const rel = `reviews/${rev}`;
+    if (!(await projectFileExists(projectId, `${rel}/evidence.json`))) await buildEvidence(projectId, rev);
+    const rubric = await readRubric();
+    const aiTells = await readTells();
+    const existing = await loadVerdict(projectId, rev);
+    const taste = await resolveTaste(projectId, meta.spec || {});
+    let briefText = null;
+    try { briefText = await readProjectFile(projectId, `${rel}/brief.md`); } catch { /* ignore */ }
+    const images = [];
+    for (const name of ['hook.jpg', 'beats.jpg', 'phone.jpg']) {
+      try {
+        const buf = await fsp.readFile(path.join(projectDir(projectId), rel, name));
+        images.push({ data: buf.toString('base64'), mimeType: 'image/jpeg' });
+      } catch { /* optional */ }
+    }
+    const criticBrief = [
+      'You are a harsh motion director reviewing a film you did not make. Default to reject.',
+      'Judge the RENDERED FILE and the evidence sheets, never the scene source or author intent.',
+      '1. From the frames alone, state the film message in one sentence; compare with the brief.',
+      '2. Score all nine axes 1-10 with a timestamp/frame as evidence.',
+      '3. List P0/P1/P2 findings with mechanism and a measurable fix. Mark MEASURED vs INTERPRETED and confidence.',
+      '4. End with verdict "ship" or "one-more-pass" and name the single weakest shot.',
+      'Do not write "looks good overall" without evidence. Do not mark everything as passing.',
+      'If an input is missing, mark the affected axis unverifiable rather than guessing.',
+      'Respect the supplied taste profile: preserve its "preserve" items; never propose its "avoid" items without explicit owner approval.'
+    ].join('\n');
+    return pack(withNext(projectId, {
+      projectId, revision: rev, criticBrief, rubric, aiTells,
+      tasteProfile: taste.merged, tasteSources: { project: !!taste.project, brand: !!taste.brand, key: taste.brandKey },
+      brief: briefText, verdictTemplate: VERDICT_TEMPLATE, existingVerdict: existing,
+      evidenceFiles: ['hook.jpg', 'beats.jpg', 'phone.jpg', 'waveform.png', 'evidence.json', 'brief.md'],
+      note: 'Submit your completed verdict with director.verdict. Human approval in the workbench is still required for export.'
+    }), images);
+  }));
+
+  srv.registerTool('director.verdict', {
+    description: 'Persist a structured director verdict for a revision. Human approval remains separate.',
+    inputSchema: { projectId: z.string(), revision: z.string().optional(), verdict: z.any() }
+  }, wrap(async ({ projectId, revision, verdict }) => {
+    if (!verdict || typeof verdict !== 'object') throw Object.assign(new Error('verdict object required'), { code: 'VERDICT_REQUIRED' });
+    const saved = await persistVerdict(projectId, revision || null, verdict);
+    await appendDecision(projectId, `[director@${saved.revision}] ${saved.verdict.verdict || 'reviewed'} — ship=${!!saved.verdict.ship}`);
+    return pack(withNext(projectId, { projectId, revision: saved.revision, path: saved.path, verdict: saved.verdict }));
+  }));
+
+  srv.registerTool('director.taste', {
+    description: 'Save/load/list the owner taste profile. Project scope lives in the project; brand scope is shared across videos and auto-loaded into director.review.',
+    inputSchema: {
+      action: z.enum(['save', 'load', 'list', 'bind']),
+      scope: z.enum(['project', 'brand']).default('project'),
+      projectId: z.string().optional(),
+      key: z.string().optional(),
+      preserve: z.array(z.string()).optional(),
+      avoid: z.array(z.string()).optional(),
+      benchmark: z.string().optional(),
+      accent: z.string().optional(),
+      banned: z.array(z.string()).optional(),
+      notes: z.string().optional()
+    }
+  }, wrap(async ({ action, scope, projectId, key, preserve = [], avoid = [], benchmark = '', accent = '', banned = [], notes = '' }) => {
+    if (action === 'save') {
+      const r = await saveTaste({ scope, projectId, key, preserve, avoid, benchmark, accent, banned, notes });
+      if (projectId) await appendDecision(projectId, `[director.taste] saved ${scope} profile ${key || projectId}`);
+      return pack(withNext(projectId || '', { ok: true, action, ...r }));
+    }
+    if (action === 'bind') {
+      if (!projectId) throw Object.assign(new Error('projectId required to bind a brand'), { code: 'PROJECT_REQUIRED' });
+      const meta = await getProject(projectId);
+      const spec = JSON.parse(JSON.stringify(meta.spec || {}));
+      const k = normalizeBrandKey(key || projectId);
+      spec.brand = { key: k, name: key || k, boundAt: now() };
+      await saveSpec(projectId, spec, `director.taste bind ${k}`);
+      const revision = await nextRevision(projectId, `director.taste bind ${k}`);
+      const profile = await loadTaste({ scope: 'brand', key: k });
+      return pack(withNext(projectId, { ok: true, action, projectId, revision, brand: spec.brand, brandTaste: profile, autoApply: !!profile }));
+    }
+    if (action === 'load') {
+      const found = await loadTaste({ scope, projectId, key });
+      const resolved = projectId ? await resolveTaste(projectId, (await getProject(projectId)).spec || {}) : null;
+      return pack({ ok: true, action, scope, profile: found, resolved });
+    }
+    return pack({ ok: true, action, profiles: await listTastes() });
+  }));
+
+  srv.registerTool('director.fixplan', {
+    description: 'Turn a verdict into at most three scope-bound fix cards with must-not-change rules, shortcuts to avoid and a validation method.',
+    inputSchema: {
+      projectId: z.string(), revision: z.string().optional(),
+      maxChanges: z.number().min(1).max(5).default(3),
+      persist: z.boolean().default(true)
+    }
+  }, wrap(async ({ projectId, revision, maxChanges = 3, persist = true }) => {
+    const meta = await getProject(projectId);
+    const rev = revision || meta.revision;
+    const verdict = await loadVerdict(projectId, rev);
+    if (!verdict) throw Object.assign(new Error('No director verdict at this revision; call director.verdict first'), { code: 'VERDICT_MISSING' });
+    const taste = await resolveTaste(projectId, meta.spec || {});
+    const plan = makeFixPlan(verdict, meta.spec || {}, { maxChanges, taste: taste.merged });
+    let saved = null;
+    if (persist) saved = await saveFixPlan(projectId, rev, plan);
+    return pack(withNext(projectId, {
+      projectId, revision: rev, ...plan, taste: taste.merged,
+      path: saved?.path || null, cardCount: plan.cards.length, deferredCount: plan.deferred.length
+    }));
+  }));
+
+  srv.registerTool('director.scope_diff', {
+    description: 'Verify a fix round: frame hashes inside each fix scope may change; frames outside must be pixel-identical.',
+    inputSchema: {
+      projectId: z.string(), a: z.string(), b: z.string(), revision: z.string().optional()
+    }
+  }, wrap(async ({ projectId, a, b, revision }) => {
+    const plan = await loadFixPlan(projectId, revision || a);
+    if (!plan?.cards?.length) throw Object.assign(new Error('No fix plan found; call director.fixplan first'), { code: 'FIXPLAN_MISSING' });
+    const result = await scopeDiff(projectId, a, b, plan.cards.map(c => c.scope));
+    return pack(withNext(projectId, { projectId, a, b, ...result, cards: plan.cards.map(c => ({ id: c.id, scope: c.scope })) }));
+  }));
+
+  srv.registerTool('director.benchmarks', {
+    description: 'List the benchmark library: named technique/register dials (clock, continuity, register, shot lengths, accent, sound).',
+    inputSchema: { name: z.string().optional() }
+  }, wrap(async ({ name }) => {
+    if (name) {
+      const dials = benchmarkDials(name);
+      if (!dials) throw Object.assign(new Error('Benchmark not found: ' + name), { code: 'BENCHMARK_NOT_FOUND' });
+      return pack({ ok: true, benchmark: dials });
+    }
+    return pack({ ok: true, library: await readBenchmarks() });
+  }));
+
+  srv.registerTool('director.compare', {
+    description: 'Head-to-head A/B package for two revisions: side-by-side sheets, machine summary, rubric and a fresh-context comparison brief. LEFT=a, RIGHT=b.',
+    inputSchema: { projectId: z.string(), a: z.string(), b: z.string() }
+  }, wrap(async ({ projectId, a, b }) => {
+    if (a === b) throw Object.assign(new Error('Choose two different revisions'), { code: 'SAME_REVISION' });
+    const r = await buildComparison(projectId, a, b);
+    return pack(withNext(projectId, {
+      projectId, a, b, dir: r.dir, files: r.files, summary: r.summary,
+      brief: r.brief, rubric: r.rubric, aiTells: r.aiTells,
+      winnerTemplate: { winner: null, loser: null, tradeOffs: [], reason: '', note: 'Only the winner enters the fix loop. The owner makes the final call.' },
+      note: 'Submit the chosen winner with director.compare_save.'
+    }));
+  }));
+
+  srv.registerTool('director.compare_save', {
+    description: 'Persist the owner/agent choice from a director.compare head-to-head.',
+    inputSchema: { projectId: z.string(), a: z.string(), b: z.string(), winner: z.string(), reason: z.string().optional(), tradeOffs: z.array(z.string()).optional() }
+  }, wrap(async ({ projectId, a, b, winner, reason = '', tradeOffs = [] }) => {
+    if (winner !== a && winner !== b) throw Object.assign(new Error('winner must be a or b'), { code: 'BAD_WINNER' });
+    const saved = await saveComparisonResult(projectId, a, b, { winner, loser: winner === a ? b : a, reason, tradeOffs });
+    await appendDecision(projectId, `[director.compare] ${a} vs ${b} -> ${winner}${reason ? ': ' + reason : ''}`);
+    return pack(withNext(projectId, saved));
+  }));
+
+  // ---- Resources ----
+  srv.registerResource('style-index', 'video://styles', {
+    title: 'Style library index (341 styles)', mimeType: 'application/json'
+  }, async () => {
+    const lib = await loadLibrary();
+    return { contents: [{ uri: 'video://styles', mimeType: 'application/json', text: JSON.stringify(lib.entries.map(e => ({ id: e.id, name: e.name, series: e.series, category: e.category, fit: e.fit, tags: e.tags, available: e.available })), null, 2) }] };
+  });
+
+  srv.registerResource('style-detail', new ResourceTemplate('video://styles/{styleId}', { list: undefined }), {
+    title: 'One style prompt template', mimeType: 'text/markdown'
+  }, async (uri, vars) => {
+    const st = await styleRead(String(vars.styleId));
+    return { contents: [{ uri: uri.href, mimeType: 'text/markdown', text: st.promptTemplate + '\n\n---\nlicense: ' + st.license + '\nupstream: ' + st.upstream }] };
+  });
+
+  srv.registerResource('director-rubric', 'video://director/rubric', {
+    title: 'Director critic rubric (vendored MIT)', mimeType: 'text/markdown'
+  }, async () => ({ contents: [{ uri: 'video://director/rubric', mimeType: 'text/markdown', text: await readRubric() }] }));
+
+  srv.registerResource('director-ai-tells', 'video://director/ai-tells', {
+    title: 'Banned AI defaults for visual review', mimeType: 'text/markdown'
+  }, async () => ({ contents: [{ uri: 'video://director/ai-tells', mimeType: 'text/markdown', text: await readTells() }] }));
+
+  srv.registerResource('director-benchmarks', 'video://director/benchmarks', {
+    title: 'Director benchmark library (technique/register dials)', mimeType: 'text/markdown'
+  }, async () => ({ contents: [{ uri: 'video://director/benchmarks', mimeType: 'text/markdown', text: await readBenchmarks() }] }));
+
+  srv.registerResource('project-spec', new ResourceTemplate('video://projects/{projectId}/spec', { list: undefined }), {
+    title: 'Project spec.json', mimeType: 'application/json'
+  }, async (uri, vars) => {
+    const { spec } = await getProject(String(vars.projectId));
+    return { contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(spec, null, 2) }] };
+  });
+
+  srv.registerResource('project-qa', new ResourceTemplate('video://projects/{projectId}/qa', { list: undefined }), {
+    title: 'Latest QA report', mimeType: 'application/json'
+  }, async (uri, vars) => {
+    const qa = await (await import('./qa.js')).readQa(String(vars.projectId));
+    return { contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(qa || { error: 'no QA report yet' }, null, 2) }] };
+  });
+
+  // ---- Prompts ----
+  srv.registerPrompt('brief-to-spec', {
+    description: 'Turn a user brief into a structured plan for this MCP toolchain',
+    argsSchema: { brief: z.string() }
+  }, async ({ brief }) => ({
+    messages: [{ role: 'user', content: { type: 'text', text: [
+      'You are planning a code-generated video. No video model is available; your job is to write/revise code and call MCP tools.',
+      'User brief: ' + brief,
+      '',
+      'Workflow: style.recommend -> style.read -> plan.storyboard -> (get human confirmation on shots and three angles) -> scene.build -> preview.stills -> render.estimate -> (get human confirmation) -> render.start -> render.status -> qa.report -> spec.set/scene.patch for revisions -> deliver.export with human approvalToken.',
+      'Taste rules: first pick a concrete reference style; learn rhythm and palette without copying content; generate three narration angles; align cuts to BPM; make transitions grow out of the previous shot; product demos must use the real logo/screenshots/brand color; look at preview images before approving.',
+      'Return a short plan: chosen style id, 3-6 shots with timings, audio choice, and which fields you expect to tweak after seeing preview frames.'
+    ].join('\n') } }]
+  }));
+
+  srv.registerPrompt('review-qa', {
+    description: 'Interpret a QA report plus preview frames and propose the smallest next edit',
+    argsSchema: { projectId: z.string() }
+  }, async ({ projectId }) => ({
+    messages: [{ role: 'user', content: { type: 'text', text:
+      `Read video://projects/${projectId}/qa and the preview images from preview.stills. Identify the smallest change that fixes the reported issues. Prefer spec.set over scene.patch, and scene.patch over scene.build(custom). Always state which shots should be re-rendered and call qa.diff afterward to prove the change was local. Remember: notVerified means a human must watch/listen.`
+    } }]
+  }));
+
+  return srv;
+}
+
+async function buildManifest(projectId, revision, artifacts) {
+  const meta = await getProject(projectId);
+  const rev = revision || meta.revision;
+  const styles = [];
+  for (const id of meta.spec.styleIds || []) {
+    try { const s = await styleRead(id); styles.push({ id: s.id, name: s.name, license: s.license, upstream: s.upstream }); }
+    catch { styles.push({ id, error: 'style not found' }); }
+  }
+  return {
+    projectId, revision: rev, title: meta.spec.title, generatedAt: now(),
+    generatedBy: 'external agent via @codevideo/mcp (no video/image generation model used by this product)',
+    renderer: 'headless Chromium + FFmpeg on this machine',
+    audio: meta.spec.score
+      ? 'declarative score compiled to deterministic stereo events; two-pass loudnorm to ' + (meta.spec.score.master?.target ?? -16) + ' LUFS'
+      : 'synthesised in code from BPM events',
+    look: meta.spec.look || null,
+    score: meta.spec.score || null,
+    facts: meta.spec.facts || [],
+    brand: meta.spec.brand || null,
+    sampleLibrary: { license: 'CC0 1.0 — generated in code', note: 'Optional one-shots; see _samples/LICENSE.txt' },
+    directorRubric: {
+      source: 'vendor/director-skills/',
+      license: 'MIT (see LICENSE-*.txt)',
+      upstream: [
+        'https://github.com/win4r/video-director',
+        'https://github.com/SnazzyGaz/creative-director',
+        'https://github.com/thenguyentrong/pro-video-editing'
+      ],
+      note: 'Rubric and critique loop are vendored; taste remains with the human owner.'
+    },
+    styles,
+    fonts: ['system fonts / bundled OFL fonts if supplied by agent'],
+    assets: (await import('./store.js')).projectDir(projectId) + '/assets',
+    c2pa: 'not embedded in MVP',
+    licenseNote: 'Style library: free to share, must not be resold as a paid course or paid skill; upstream attribution required.',
+    artifacts
+  };
+}

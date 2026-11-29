@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CodeVideo 创作工作台</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="promo">
+    <span class="tag">NEW</span>
+    <span>导演审阅已上线：独立 critic + 证据包 + 品味档案 · 本地渲染，零视频模型</span>
+    <button class="close" id="promoClose" title="关闭">×</button>
+  </div>
+  <div id="app">
+    <aside class="sidebar">
+      <div class="brand" id="homeBtn">
+        <div class="logo">✦</div>
+        <div>CodeVideo<small>creation workbench</small></div>
+      </div>
+      <div class="nav">
+        <div class="nav-item active" data-nav="create"><span class="ico">✧</span>创作</div>
+        <div class="nav-item" data-nav="projects"><span class="ico">◎</span>项目</div>
+        <div class="nav-item" data-nav="tools"><span class="ico">⚙</span>工具<span class="dot beta">MCP</span></div>
+        <div class="nav-item" data-nav="styles"><span class="ico">▦</span>风格库<span class="dot">341</span></div>
+      </div>
+      <div class="section-title">最近项目</div>
+      <div id="projects" class="project-list"></div>
+      <div class="section-title">风格搜索</div>
+      <input id="styleQuery" placeholder="搜索风格，如 水墨 / 粒子" autocomplete="off">
+      <div id="styles" class="style-list"></div>
+      <div class="foot"><span id="health"></span></div>
+    </aside>
+    <main id="main"></main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>
