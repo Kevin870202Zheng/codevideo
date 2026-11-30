@@ -4,6 +4,8 @@
 
 > 本产品**不生成视频**，也不内置任何模型。它把智能体写出的场景代码逐帧渲染成 MP4，并让智能体能"看见"自己的输出、自动检查、局部重渲。
 
+研究文档：[代码生成视频-调研综述.md](./代码生成视频-调研综述.md) · [MVP产品规划.md](./MVP产品规划.md) · [技术路径可行性研究-创意方法层.md](./技术路径可行性研究-创意方法层.md) · [场景测试-雨夜十字路口.md](./场景测试-雨夜十字路口.md)（写实人物提示词压力测试与问题清单）· [技术调研-照片级写实路径.md](./技术调研-照片级写实路径.md)（从程序化几何到照片级写实的技术路线调研）· [场景测试-路径追踪M2.md](./场景测试-路径追踪M2.md)（WebGPU/OIDN 后端验收与问题清单）· [场景测试-雨夜路口M3.md](./场景测试-雨夜路口M3.md)（雨夜场景路径追踪重建与材质边界）· [场景测试-雨夜撑伞女人-原创致敬.md](./场景测试-雨夜撑伞女人-原创致敬.md)（受限许可参考素材的处理与原创致敬工作流）· [场景测试-CC0在线资产接入.md](./场景测试-CC0在线资产接入.md)（智能体自主寻找 CC0 资产并接入渲染的链路）· [场景测试-glTF人物通道.md](./场景测试-glTF人物通道.md)（外部 3D 人物经 GLTFLoader 进入路径追踪场景）· [场景测试-方案B动态场景.md](./场景测试-方案B动态场景.md)（Three.js 全场景同步、骨骼动画与手持道具）。
+
 ## 快速开始
 
 ```bash
@@ -68,13 +70,16 @@ npm run smoke
 |---|---|
 | 项目 | `project.create` / `project.get` / `project.fork` |
 | 风格 | `style.list` / `style.read` / `style.recommend` |
-| 规划 | `plan.storyboard` / `spec.set` / `reference.extract`（抓官网配色字体） |
+| 规划 | `plan.storyboard` / `plan.propose` / `plan.apply` / `plan.status`（brief → 三结构 → 方法序列 → 时间线 → 检查项 → 人工批准）/ `spec.set` / `reference.extract` |
+| 方法层 | `method.list` / `method.read` / `method.apply`（15 个可复用创意方法：含 `cinematic-no-text`；输入/步骤/输出/检查/预算/溯源） |
+| 材质层 | `material.list` / `material.read` / `material.recommend` / `material.apply`（OpenPBR 皮肤/织物/湿沥青配方，写入 `spec.materials`） |
+| 工作流层 | `workflow.list` / `workflow.create` / `workflow.run` / `workflow.status` / `workflow.resume` / `workflow.publish`（3 个内置模板，异步 job 持久化，人工闸门） |
 | 美术 | `look.presets` / `look.set`（声明式调色、光晕、镜头运动）/ `brand.memory`（品牌记忆） |
-| 音乐 | `score.set` / `score.preview`（和弦 DSL、混音、母带）/ `samples.list`（CC0 音效库） |
+| 音乐 | `score.set` / `score.preview`（和弦 DSL + `ambient` 环境声部 rain/traffic/wind + 混音 + 母带）/ `samples.list`（CC0 音效库） |
 | 场景 | `scene.build`（template/custom）/ `scene.validate` / `scene.patch` |
 | 预览 | `preview.stills`（直接返回图像块） |
 | 渲染 | `render.estimate` / `render.start`（异步 Job，支持 quality:"high" + motionBlur）/ `render.status` |
-| 验收 | `qa.report` / `qa.beauty`（启发式审美自检）/ `qa.diff` |
+| 验收 | `qa.report` / `qa.matrix`（可重复测试矩阵：机器项 + 人工未验证项）/ `qa.beauty` / `qa.diff` / `spec.validate` / `budget.estimate` |
 | 导演审阅 | `director.evidence` / `director.review` / `director.verdict`（独立 critic，证据包 + MIT rubric）/ `director.taste`（品味档案 + 品牌绑定）/ `director.fixplan` / `director.scope_diff`（最多 3 张修复卡 + 范围像素证明）/ `director.compare` / `director.benchmarks` |
 | 交付 | `deliver.export`（需人工 token）/ `deliver.manifest` / `feedback.note` |
 
@@ -121,6 +126,7 @@ window.renderAt = (t) => { /* 只依赖 t，画一帧 */ };
 规则：
 
 - **禁止** `Math.random()`、`Date.now()`、`performance.now()`、`requestAnimationFrame()`、CSS `animation/transition`；用带种子 PRNG（如 `mulberry32`）。
+- 场景可用 Canvas 2D 或 WebGL（全屏 GLSL / raymarching）；WebGL 场景的 Look 层使用 CSS 滤镜近似，具体材质、景深和光照由场景 shader 负责。
 - 使用 `data-shot` / 语义锚点注释 `# @shot:s01 @el:scene:begin` … `end`，`scene.patch` 才能只替换某镜头函数体。
 - 可选导出 `window.__audioEvents = [{t,type:'kick'|'hat'|'bass',dur,gain,freq}]`，渲染器会据此合成 WAV。
 - `scene.validate` 做静态 + 双次渲染哈希校验；不通过则不进入渲染。
@@ -168,6 +174,49 @@ Rubric 来自三份 MIT 项目，已 vendored 到 `vendor/director-skills/` 并�
 [win4r/video-director](https://github.com/win4r/video-director)、
 [SnazzyGaz/creative-director](https://github.com/SnazzyGaz/creative-director)、
 [thenguyentrong/pro-video-editing](https://github.com/thenguyentrong/pro-video-editing)。
+
+## 方法层（P1）
+
+创意方法是可复用的一等资产，不是 prompt 字符串。`method.apply` 会把方法绑定进 `spec.methods` 与对应字段（如 `hook`、`matchCut`、`facts`），产生新 revision；template 编译器直接消费 `hook`（前三秒承诺/CTA）与 `matchCut`（贯穿切点的金色环），其余方法返回下一步工具建议。帧缓存指纹已纳入方法相关 spec 字段，方法变化会让缓存失效。
+
+方法库默认 15 个：`hook-3s`、`cinematic-no-text`、`one-idea-turn-payoff`、`three-structures`、`facts-trace`、`graybox-stills`、`procedural-primitive`、`material-bake`、`look-apply`、`match-cut-ring`、`score-arc`、`silence-before-payoff`、`test-matrix`、`scope-diff`、`variant-export`。库文件在工作区 `_methodLibrary.json`，可直接编辑；新增内置方法会自动合并到旧库。工作台新增「方法」页，可按类别筛选并对当前项目应用方法。
+
+详细背景见 [技术路径可行性研究-创意方法层.md](./技术路径可行性研究-创意方法层.md)。
+
+## 工作流层（P2）
+
+工作流是一组有序步骤，每步调用现有工具；`${input}` 占位符在运行时注入。`workflow.run` 返回 `jobId` 后立即在后台执行，状态与每步输出持久化到 `_workflowJobs/`，重启不丢。内置模板：`product-launch-v2`、`explainer-v2`、`social-cutdown-v2`。工作流在 `human.gate` 处暂停，用 `workflow.resume` 继续；发布后的工作流进入 `_workflowLibrary.json`，可跨项目复用。工作台「工作流」页可填片名/brief 直接运行并轮询状态。
+
+## 材质层（M1）
+
+`src/materials.js` 提供三套程序化 OpenPBR/MaterialX 配方：`skin-sss`、`cloth-sheen`、`wet-asphalt-lagarde`。每套配方包含参数、步骤、GLSL 参考实现、检查项、预算与来源。`material.apply` 把配方写入 `spec.materials`，帧缓存与预算估算都会纳入材质变更；manifest 记录材质库与配方来源。`examples/material-recipes.html` 是单帧验收场景。
+
+## 离线路径追踪层（M2）
+
+`src/pathtrace.js` 接入 MuTracer 0.4.0：`pathtrace.info` 检查运行时，`pathtrace.configure` 设置 `spec.pathtrace`（samples / previewSamples / bounces / seed / denoiser / backend），`scene.build(mode:"pathtrace")` 生成 WebGPU/WebGL2 路径追踪场景。每帧调用 `converge({samples, sampleSequenceOffset})` 确定性收敛；帧缓存按 spp/seed/denoiser/材质版本分区。`budget.estimate` 标记为离线渲染并给出小时级估算。WebGPU 上用 OIDN 去噪；无 WebGPU 时降级 WebGL 2 + JNLM。路径追踪场景使用系统 Chrome（channel `chrome`）渲染 —— Playwright 自带 headless shell 无法合成 WebGPU/WebGL 画布，截图会挂起。验收项目 `p_mx2yl07bfdfa70/r005`：WebGPU + OIDN，三次同帧像素哈希一致，QA pass 100，导演 `ship=true`（后端验收通过，非照片级成片）。
+
+`spec.pathtrace.scene = "rainy-night"` 可切换到 M3 雨夜路口场景：湿沥青水洼、霓虹区域光、行人/出租车/雨幕、薄透镜 DOF，全部程序化。验收项目 `p_mx30ftz8a359a9/r005`：QA pass 100、确定性 true，导演 `one-more-pass` —— 材质项从 P0 降为 P1，剩余 P1 是程序化人物尚未达到照片级。
+
+`"rainy-night-woman"` 是原创雨夜撑伞女人近景，验收项目同为 `p_mx30ftz8a359a9`：受限许可的 iStock 参考图只注册为溯源素材、未绑定渲染；后续通过 `asset.add/bind` 接入 Poly Haven 的 CC0 夜间街道 HDRI 与沥青三张 PBR 贴图，终版 `r017` QA pass 100、确定性 true，导演 `one-more-pass`（P1：人物几何与伞柄连接）。
+
+## 素材层（agent-supplied assets）
+
+智能体可通过 `asset.add` 提供素材：参考图、HDRI、PBR 贴图、glTF 模型、音频或文档。支持 `dataBase64` 内联字节或 `http(s)` URL 抓取，可指定项目级或 workspace 级作用域。每条素材都写入 `_assetLibrary.json`，记录 `source / license / author / notes / bytes / sha256`；项目级素材同时写入 `spec.assets` 并产生新 revision。
+
+`asset.list` / `asset.read` 查看溯源与许可等级，`asset.bind(projectId, assetId, target)` 绑定槽位。许可门禁：未声明许可证、专有/禁止商用等受限素材**默认禁止绑定渲染**，需 `rightsConfirmed:true`（仅应在人工确认授权后使用）。`environment` 槽位接受 HDRI：文件复制到 `scene/assets/`，再嵌入场景 HTML 的 data URL（Chrome 不允许 `file://` 页面 `fetch()` 同级文件），重建路径追踪场景后生效。`ground` 槽位用 `channel=albedo|roughness|normal` 接入 PBR 贴图。`character` 槽位接受 glTF/GLB：由 `src/gltf-bridge.bundle.js`（Three.js GLTFLoader + MuTracer UMD 的 `THREESync`）逐帧同步并做骨骼蒙皮；`prop` 槽位用 `anchor` 指定骨骼（如 `RightHand`），道具每帧跟随手部世界变换。`spec.pathtrace.animation`（clip / timeScale / loop / startOffset）决定时间映射并进入帧缓存指纹与 manifest；`qa.report` 新增运动帧比例指标。方案 B 场景模板把整个场景放在 Three.js 中描述，由 THREESync 统一同步，见 `场景测试-方案B动态场景.md`。
+
+工作台新增「素材」页，可查看所有素材的许可等级、来源与绑定状态。
+
+## 意图规划层（P3）
+
+`plan.propose` 把 brief 编译成创作计划：三个候选结构、一个选定结构、benchmark dials、方法绑定、带秒数的时间线、可测检查项、预算和两个人工闸门。计划保存在项目的 `plan/` 目录。工作台「创作计划」页可生成计划、查看三结构与检查项，并签发计划批准 token；智能体用 `plan.apply(projectId, planId, approvalToken)` 绑定计划后，再调用 `workflow.run` 执行。导演证据包也会把计划的检查项带上，供独立 critic 复核。
+
+## 治理与性能（P4）
+
+- `spec.json` 有 zod schema（`src/schema.js`），`spec.set` 会先校验，错误字段被拒绝并给出路径；`spec.validate` 可单独检查并给建议性 warnings。
+- `qa.matrix` 生成可重复测试矩阵：机器项来自 QA/导演结论，人工项（失败/重开/暂停/手机）明确标 `unverified`，不冒充通过；结果同时写入 QA 报告与 `renders/<rev>/qa-matrix.json`。
+- `budget.estimate` 和工作台概览页展示帧数、时长、分辨率、方法与效果开销估算。
+- `deliver.manifest` 现在包含 methods、methodLibrary、plan、workflow jobs、qaMatrix、specSchemaVersion、facts 与既有 style/license 溯源。
 
 ## 工作区结构
 
