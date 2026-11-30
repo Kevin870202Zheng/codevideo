@@ -12,6 +12,7 @@
     "smoke": "node scripts/smoke-test.mjs",
     "tools": "node scripts/tool-inventory.mjs",
     "check:restore": "node scripts/restore-determinism.mjs",
+    "check:archive": "node scripts/archive-check.mjs",
     "styles:check": "node scripts/check-styles.mjs"
   },
   "engines": {

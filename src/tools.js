@@ -34,7 +34,9 @@ import {
 import { proposePlan, savePlan, loadPlan, issuePlanApproval, applyPlan } from './plan.js';
 import { listMaterials, readMaterial, recommendMaterials, applyMaterial } from './materials.js';
 import { buildPathtraceScene, pathtraceRuntimeInfo, pathtraceConfig, isPathtrace } from './pathtrace.js';
-import { addAsset, listAssets, readAsset, bindAsset, removeAsset } from './assets.js';
+import { addAsset, listAssets, readAsset, bindAsset, removeAsset, importAssets } from './assets.js';
+import { exportArchive, importArchive } from './archive.js';
+import { exportMethodPack, checkMethodPack } from './packs.js';
 import { validateSpec, assertValidSpec } from './schema.js';
 import { listVersions, readVersion, restoreVersion, ensureCurrentSnapshot, captureSnapshot } from './versions.js';
 import { verifyRender, readVerify } from './verify.js';
@@ -191,7 +193,7 @@ const WRITE_TOOLS = new Set([
   'workflow.create', 'workflow.run', 'workflow.resume', 'workflow.publish',
   'material.apply',
   'pathtrace.configure',
-  'asset.add', 'asset.bind', 'asset.remove',
+  'asset.add', 'asset.bind', 'asset.remove', 'asset.import', 'project.import',
   'version.restore'
 ]);
 
@@ -1520,6 +1522,42 @@ export async function registerTools(server) {
     description: 'Remove an unbound asset file and library record.',
     inputSchema: { id: z.string() }
   }, wrap(async ({ id }) => pack(await removeAsset(id))));
+
+  defineTool('asset.import', {
+    description: 'Batch-register assets. Each item is independent: returns per-item ok/code, duplicates by SHA-256 are reused, one bad item does not stop the batch (max 50).',
+    inputSchema: {
+      items: z.array(z.object({
+        kind: z.enum(['image', 'hdri', 'texture', 'model', 'audio', 'document']),
+        projectId: z.string().optional(), scope: z.enum(['project', 'workspace']).optional(),
+        name: z.string().optional(), filename: z.string().optional(),
+        filePath: z.string().optional(), dataBase64: z.string().optional(), url: z.string().optional(),
+        source: z.string().optional(), license: z.string().optional(), author: z.string().optional(), notes: z.string().optional()
+      }).passthrough()).min(1).max(50)
+    }
+  }, wrap(async ({ items }) => pack(await importAssets(items))));
+
+  defineTool('project.export', {
+    description: 'Export a project as a ZIP: spec, scene, its own assets, decisions, manifest with SHA-256 per file and NOTICE.md. Refuses unlicensed assets.',
+    inputSchema: { projectId: z.string(), revision: z.string().optional() }
+  }, wrap(async ({ projectId, revision }) => pack(withNext(projectId, await exportArchive(projectId, { revision: revision || null })))));
+
+  defineTool('project.import', {
+    description: 'Import a project archive as a NEW project (never overwrites). Verifies every file against the manifest first.',
+    inputSchema: { zipPath: z.string().optional(), dataBase64: z.string().optional() }
+  }, wrap(async (a) => pack(await importArchive(a))));
+
+  defineTool('method.pack_export', {
+    description: 'Export a method pack ZIP (methods + material recipes + optional example spec + NOTICE) with pack.json listing SHA-256 per file. Makes no render-quality claim.',
+    inputSchema: {
+      name: z.string(), methodIds: z.array(z.string()).optional(), materialIds: z.array(z.string()).optional(),
+      projectId: z.string().optional()
+    }
+  }, wrap(async (a) => pack(await exportMethodPack(a))));
+
+  defineTool('method.pack_check', {
+    description: 'Validate a method pack against pack.json: reports missing, extra and modified files. Does not interpret content.',
+    inputSchema: { zipPath: z.string().optional(), dataBase64: z.string().optional() }
+  }, wrap(async (a) => pack(await checkMethodPack(a))));
 
   // ---- Public tool surface (v0.5: domain tools + legacy alias bridge) ----
   const domains = registerDomainTools(srv, registry);

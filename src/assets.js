@@ -33,7 +33,7 @@ const RESTRICTED = /all rights reserved|proprietary|no commercial|no derivative|
 
 function extOf(name) { const m = /\.([A-Za-z0-9]+)$/.exec(String(name || '')); return m ? '.' + m[1].toLowerCase() : ''; }
 
-function rights(license = '') {
+export function rights(license = '') {
   const l = String(license || '').trim();
   if (!l) return { usable: false, allowed: false, tier: 'unspecified', note: ' licence 未声明；禁止绑定到渲染场景。' };
   if (RESTRICTED.test(l)) return { usable: false, allowed: false, tier: 'restricted', note: ' 许可证限制商业/衍生使用；需人工确认授权后才能绑定。' };
@@ -89,6 +89,12 @@ export async function addAsset(input = {}) {
   const scope = input.scope === 'workspace' || !input.projectId ? 'workspace' : 'project';
   if (scope === 'project') await getProject(input.projectId); // validate id early
   const buf = await resolveBytes(input);
+  const digest = sha256(buf);
+  const existing = (await readLib()).assets?.find(a => a.sha256 === digest && a.scope === scope
+    && (scope === 'workspace' || a.projectId === input.projectId));
+  if (existing) {
+    return { ok: true, deduplicated: true, asset: existing, warnings: ['same bytes already registered; reused existing asset id'], nextTools: ['asset.bind'] };
+  }
   const ext = extOf(input.filename || input.url || input.filePath || '') || EXT[kind][0];
   if (!EXT[kind].includes(ext)) {
     throw Object.assign(new Error(`extension ${ext} is not valid for kind ${kind} (allowed: ${EXT[kind].join(', ')})`), { code: 'BAD_EXTENSION' });
@@ -147,12 +153,48 @@ export async function addAsset(input = {}) {
   };
 }
 
+/** asset id -> ids of projects whose spec.assets lists it. Drives delete protection. */
+export async function assetReferences() {
+  const { listProjects, getProject: load } = await import('./store.js');
+  const refs = new Map();
+  for (const meta of await listProjects()) {
+    const spec = (await load(meta.id).catch(() => null))?.spec || {};
+    for (const a of spec.assets || []) {
+      if (!refs.has(a.id)) refs.set(a.id, []);
+      refs.get(a.id).push(meta.id);
+    }
+  }
+  return refs;
+}
+
 export async function listAssets({ projectId = '', kind = '' } = {}) {
   const lib = await readLib();
   let all = lib.assets || [];
   if (projectId) all = all.filter(a => a.scope === 'workspace' || a.projectId === projectId);
   if (kind) all = all.filter(a => a.kind === kind);
-  return all.map(a => ({ ...a, usageRights: a.usageRights || rights(a.license) }));
+  const refs = await assetReferences();
+  return all.map(a => ({
+    ...a,
+    usageRights: a.usageRights || rights(a.license),
+    referencedBy: refs.get(a.id) || []
+  }));
+}
+
+/** Batch import: each item is registered independently; failures do not stop the batch. */
+export async function importAssets(items = []) {
+  if (!Array.isArray(items) || !items.length) throw Object.assign(new Error('items must be a non-empty array'), { code: 'ITEMS_REQUIRED' });
+  if (items.length > 50) throw Object.assign(new Error('at most 50 items per batch'), { code: 'BATCH_TOO_LARGE' });
+  const results = [];
+  for (let i = 0; i < items.length; i++) {
+    try {
+      const r = await addAsset(items[i] || {});
+      results.push({ index: i, ok: true, assetId: r.asset.id, deduplicated: !!r.deduplicated, scope: r.asset.scope, sha256: r.asset.sha256, warnings: r.warnings || [] });
+    } catch (e) {
+      results.push({ index: i, ok: false, code: e.code || 'ERROR', message: e.message });
+    }
+  }
+  const okCount = results.filter(r => r.ok).length;
+  return { ok: okCount === items.length, imported: okCount, failed: items.length - okCount, results };
 }
 
 export async function readAsset(id) {
@@ -283,6 +325,10 @@ export async function removeAsset(id) {
   const asset = (lib.assets || []).find(a => a.id === id);
   if (!asset) throw Object.assign(new Error('Asset not found: ' + id), { code: 'ASSET_NOT_FOUND' });
   if (asset.bound) throw Object.assign(new Error('Unbind / recreate the project before removing a bound asset'), { code: 'ASSET_BOUND' });
+  const refs = (await assetReferences()).get(id) || [];
+  if (refs.length) {
+    throw Object.assign(new Error(`Asset ${id} is listed in ${refs.length} project(s): ${refs.join(', ')}. Drop its entry from spec.assets in those projects first (spec(action:"set", path:"assets", ...)).`), { code: 'ASSET_IN_USE', referencedBy: refs });
+  }
   const p = asset.scope === 'project'
     ? path.join(config.workspace, asset.projectId, asset.storedPath)
     : path.join(config.workspace, asset.storedPath);
