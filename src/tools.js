@@ -11,6 +11,7 @@ import {
 import { loadLibrary, styleList, styleRead, styleRecommend, styleStats } from './styles.js';
 import { compileScene } from './compiler.js';
 import { loadProjectFont } from './fonts.js';
+import { compileTemplateScene } from './scene-build.js';
 import { validateScene, patchScene } from './validator.js';
 import { renderStills, jobs, makeContactSheet, synthWav } from './renderer.js';
 import { qaReport, qaDiff, attachFrameHashes, beautyReport, qaMatrix } from './qa.js';
@@ -609,6 +610,7 @@ export async function registerTools(server) {
         text: z.string().optional(),
         caption: z.string().optional(),
         camera: z.enum(['static', 'slow-push', 'pull-back', 'pan-left', 'pan-right']).optional(),
+        layout: z.union([z.null(), z.object({ x: z.number(), y: z.number() })]).optional().describe('text anchor, 0..1 of the frame; null restores the default'),
         transition: z.union([z.null(), z.object({
           type: z.enum(['polygon', 'dip', 'wipe-left', 'wipe-right', 'cut']).optional(),
           duration: z.number().min(0.02).max(0.6).optional()
@@ -694,13 +696,10 @@ export async function registerTools(server) {
       source = code;
       spec.sceneMode = 'custom';
     } else {
-      let style = null;
-      if (spec.styleIds?.[0]) { try { style = await styleRead(spec.styleIds[0]); } catch { /* optional */ } }
-      const font = await loadProjectFont(projectId);
-      source = compileScene(spec, { style, font, width: spec.aspect === '9:16' ? 1080 : spec.aspect === '1:1' ? 1080 : 1920, height: spec.aspect === '9:16' ? 1920 : spec.aspect === '1:1' ? 1080 : 1080 });
+      source = await compileTemplateScene(projectId, spec);
       spec.sceneMode = 'template';
     }
-    await writeProjectFile(projectId, 'scene/index.html', source);
+    if (mode === 'custom') await writeProjectFile(projectId, 'scene/index.html', source);
     await saveSpec(projectId, spec, `scene.build(${mode})`);
     const validation = await validateScene(projectId);
     if (!validation.ok) {

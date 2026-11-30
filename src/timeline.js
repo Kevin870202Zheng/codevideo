@@ -1,5 +1,6 @@
 import { getProject, saveSpec, nextRevision } from './store.js';
 import { assertValidSpec, CAMERA_MOVES, TRANSITION_TYPES } from './schema.js';
+import { compileTemplateScene } from './scene-build.js';
 
 // Timeline domain service. The workbench (drag, duration, text) and the MCP
 // `spec` tool (timeline action) both go through here, so there is one write path
@@ -47,7 +48,8 @@ export async function readTimeline(projectId) {
     return {
       id, index: i, start: round(s.start), end: round(s.end), duration: round(s.end - s.start),
       camera: s.camera || 'static', text: s.text || '', caption: s.caption || '',
-      transition: s.transition || { type: 'polygon', duration: 0.18 }
+      transition: s.transition || { type: 'polygon', duration: 0.18 },
+      layout: s.layout || { x: 0.5, y: 0.47 }
     };
   });
   if (rows.length && Math.abs(rows[rows.length - 1].end - duration) > 0.01) {
@@ -89,6 +91,7 @@ export async function editTimeline(projectId, { edits = [], order = null, note =
   const next = {};
   for (const id of ids) next[id] = { ...shots[id] };
 
+  let layoutChanged = false;
   for (const e of edits) {
     if (!e || !idSet.has(e.shotId)) throw fail('TIMELINE_INVALID', `unknown shotId ${e?.shotId}`);
     const i = ids.indexOf(e.shotId);
@@ -104,6 +107,16 @@ export async function editTimeline(projectId, { edits = [], order = null, note =
         if (!(d >= 0.02 && d <= 0.6)) throw fail('TIMELINE_INVALID', `${e.shotId}: transition duration must be 0.02..0.6 (fraction of the shot)`);
         cur.transition = { type, duration: d };
       }
+    }
+    if (e.layout !== undefined) {
+      if (spec.sceneMode === 'custom') throw fail('TIMELINE_INVALID', `${e.shotId}: custom scenes place their own text; change the scene code instead`);
+      if (e.layout === null) cur.layout = undefined;
+      else {
+        const x = Number(e.layout.x), y = Number(e.layout.y);
+        if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) throw fail('TIMELINE_INVALID', `${e.shotId}: layout x and y must be between 0 and 1`);
+        cur.layout = { x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 };
+      }
+      layoutChanged = true;
     }
     if (e.camera !== undefined) {
       if (!CAMERA_MOVES.includes(String(e.camera))) throw fail('TIMELINE_INVALID', `${e.shotId}: camera must be one of ${CAMERA_MOVES.join(', ')}`);
@@ -179,6 +192,8 @@ export async function editTimeline(projectId, { edits = [], order = null, note =
   }
   spec.shotOrder = order ? order.slice() : ids.slice();
   assertValidSpec(spec, 'timeline edit');
+  // Text position is a compile-time input: recompile so the scene matches spec.json.
+  if (layoutChanged && spec.sceneMode === 'template') await compileTemplateScene(projectId, spec);
 
   const summary = edits.map(e => e.shotId + Object.keys(e).filter(k => k !== 'shotId').map(k => `.${k}`).join('')).join(', ') || 'reorder';
   await saveSpec(projectId, spec, `timeline: ${note || summary}`);

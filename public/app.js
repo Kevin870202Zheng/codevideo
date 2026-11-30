@@ -489,7 +489,7 @@ function renderLivePane(d, pane) {
       <h2>实时预览 <span class="badge">${esc(d.project.revision)}</span>
         <span style="color:var(--muted);font-size:12px;font-weight:400">浏览器直接调用场景的 renderAt(t)，不经服务端；拖动和播放都是即时的</span></h2>
       <div class="notice">这是预览，不是导出。无声（音频只在渲染时合成）；画面与导出使用同一套 renderAt，但正式成片以 render.start 为准。</div>
-      <div class="live-stage"><iframe id="liveFrame" src="/api/projects/${current}/scene?v=${encodeURIComponent(d.project.revision)}" title="scene preview"></iframe></div>
+      <div class="live-stage"><iframe id="liveFrame" src="/api/projects/${current}/scene?v=${encodeURIComponent(d.project.revision)}" title="scene preview"></iframe><div class="live-handle" id="liveHandle" style="display:none"><span></span></div></div>
       <div id="liveErr" style="color:#ff8a8a;font-size:12px;min-height:16px;margin-top:6px"></div>
       <div class="live-bar">
         <button id="livePlay">播放</button>
@@ -518,6 +518,19 @@ function renderLivePane(d, pane) {
       return player.t >= Number(x.start ?? 0) && player.t < Number(x.end ?? dur);
     });
     pane.querySelectorAll('.live-shots .pill').forEach(el => el.classList.toggle('ok', el.dataset.shot === shot));
+    const handle = pane.querySelector('#liveHandle');
+    if (handle) {
+      if (shot && spec.sceneMode !== 'custom') {
+        const L = d.spec.shots[shot]?.layout || { x: 0.5, y: 0.47 };
+        handle.style.display = 'block';
+        handle.style.left = (L.x * 100) + '%';
+        handle.style.top = (L.y * 100) + '%';
+        handle.dataset.shot = shot;
+        handle.querySelector('span').textContent = shot;
+      } else {
+        handle.style.display = 'none';
+      }
+    }
     try {
       const w = frame.contentWindow;
       if (!w || !w.renderAt) return;
@@ -542,6 +555,40 @@ function renderLivePane(d, pane) {
     fitCanvas();
     player.ready = true;
     draw(player.t);
+  };
+
+  // Drag the text anchor of the shot under the playhead. Release commits one
+  // revision through the timeline service (expectedRevision guarded).
+  const handle = pane.querySelector('#liveHandle');
+  if (handle) handle.onpointerdown = ev => {
+    ev.preventDefault();
+    handle.setPointerCapture(ev.pointerId);
+    const stage = pane.querySelector('.live-stage').getBoundingClientRect();
+    const sid = handle.dataset.shot;
+    let pos = null;
+    handle.classList.add('dragging');
+    handle.onpointermove = e => {
+      let x = Math.min(1, Math.max(0, (e.clientX - stage.left) / stage.width));
+      let y = Math.min(1, Math.max(0, (e.clientY - stage.top) / stage.height));
+      if (Math.abs(x - 0.5) < 0.01) x = 0.5;
+      if (Math.abs(y - 0.47) < 0.01) y = 0.47; else if (Math.abs(y - 0.5) < 0.01) y = 0.5;
+      pos = { x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 };
+      handle.style.left = (pos.x * 100) + '%';
+      handle.style.top = (pos.y * 100) + '%';
+    };
+    handle.onpointerup = async () => {
+      handle.onpointermove = null;
+      handle.onpointerup = null;
+      handle.classList.remove('dragging');
+      if (!pos) return;
+      try {
+        const cur = await api(`/api/projects/${current}/timeline`);
+        const r = await api(`/api/projects/${current}/timeline`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision: cur.revision, edits: [{ shotId: sid, layout: pos }], note: `layout ${sid}` }) });
+        if (r.ok === false) toast(r.message);
+        else toast(`${sid} 文字位置 → ${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}（${r.revision}）`);
+      } catch (e) { toast(e.message); }
+      await loadAll();
+    };
   };
 
   const tick = now => {

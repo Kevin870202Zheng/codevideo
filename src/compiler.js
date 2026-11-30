@@ -63,7 +63,8 @@ export function compileScene(spec, { style = null, width = 1920, height = 1080, 
       emphasis: String(s.emphasis ?? ''),
       sides: 3 + (i % 6),
       colorIndex: (i + 1) % palette.length,
-      transition: s.transition ? { type: String(s.transition.type || 'polygon'), duration: Number(s.transition.duration || 0.18) } : { type: 'polygon', duration: 0.18 }
+      transition: s.transition ? { type: String(s.transition.type || 'polygon'), duration: Number(s.transition.duration || 0.18) } : { type: 'polygon', duration: 0.18 },
+      layout: s.layout && Number.isFinite(Number(s.layout.x)) && Number.isFinite(Number(s.layout.y)) ? { x: Number(s.layout.x), y: Number(s.layout.y) } : null
     };
   });
   if (!shots.length) {
@@ -119,10 +120,11 @@ export function compileScene(spec, { style = null, width = 1920, height = 1080, 
   lines.push('  ctx.textAlign="center";ctx.textBaseline="middle";');
   lines.push('  for(var i=0;i<count;i++){');
   lines.push('    var local=clamp(show*lines.length-i,0,1);');
-  lines.push('    var y=H*0.47+(i-(count-1)/2)*H*0.085;');
+  lines.push('    var LX=W*(shot.layout?shot.layout.x:0.5),LY=H*(shot.layout?shot.layout.y:0.47);');
+  lines.push('    var y=LY+(i-(count-1)/2)*H*0.085;');
   lines.push('    ctx.font=font(Math.round(Math.min(W,H)*0.072),700);');
   lines.push('    ctx.fillStyle=rgba(P[1],local);');
-  lines.push('    ctx.fillText(lines[i],W*0.5,y+(1-ease(local))*18);');
+  lines.push('    ctx.fillText(lines[i],LX,y+(1-ease(local))*18);');
   lines.push('  }');
   lines.push('  if(shot.caption){ctx.font=font(Math.round(H*0.03),400);ctx.fillStyle=rgba(P[1],0.65);ctx.textAlign="center";ctx.fillText(shot.caption,W*0.5,H*(1-INSET/100)-H*0.04);}');
   lines.push('}');

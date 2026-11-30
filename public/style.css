@@ -166,3 +166,9 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .tl-mark{position:absolute;top:0;bottom:0;width:3px;margin-left:-1px;background:#7fd1ff;z-index:4;cursor:pointer;border-radius:2px}
 .tl-mark.resolved{opacity:.35}
 .tl-mark.wontfix{background:#777;opacity:.4}
+
+/* v0.11 direct canvas placement */
+.live-stage{position:relative}
+.live-handle{position:absolute;width:22px;height:22px;margin:-11px 0 0 -11px;border:2px solid #ffd166;border-radius:50%;background:rgba(255,209,102,.18);cursor:move;z-index:5;touch-action:none}
+.live-handle.dragging{background:rgba(255,209,102,.5)}
+.live-handle span{position:absolute;left:26px;top:0;font-size:11px;color:#ffd166;white-space:nowrap}

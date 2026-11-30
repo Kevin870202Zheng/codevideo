@@ -96,3 +96,23 @@ export async function checkTextLayout(projectId, { times = null, width = 1280, h
     await page.close();
   }
 }
+
+/** Text boxes drawn at time t, in canvas pixels. Used to check where text actually lands. */
+export async function measureTextAt(projectId, t, { width = 1280, height = 720 } = {}) {
+  const { page } = await openScenePage(projectId, { width, height });
+  try {
+    await page.evaluate(INSTRUMENT);
+    const size = await page.evaluate(() => {
+      const c = document.querySelector('canvas');
+      return { w: c.width, h: c.height };
+    });
+    const items = await page.evaluate(tt => {
+      window.__layout = [];
+      window.renderAt(tt);
+      return window.__layout;
+    }, Number(t));
+    return { canvas: size, items: items.filter(it => it.text.trim()) };
+  } finally {
+    await page.close();
+  }
+}
