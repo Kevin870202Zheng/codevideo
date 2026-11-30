@@ -12,6 +12,8 @@ const transport = new StdioClientTransport({
   env: { ...process.env, CODEVIDEO_WORKSPACE: ws, CODEVIDEO_WORKBENCH_PORT: String(port) }
 });
 const client = new Client({ name: 'codevideo-smoke', version: '0.1.0' });
+// A failed run must not leave the spawned server (and its workbench port) behind.
+process.on('exit', () => { try { transport._process?.kill(); } catch { /* already gone */ } });
 await client.connect(transport);
 
 const results = [];
@@ -99,11 +101,48 @@ console.log('QA summary:', JSON.stringify({ status: qa.status, score: qa.score, 
 
 const ap = await fetch(`http://127.0.0.1:${port}/api/projects/${id}/approve`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ revision: status.revision })
+  body: JSON.stringify({ revision: started.revision })
 });
 const approval = await ap.json();
-await call('deliver.export', { action: 'export', projectId: id, revision: status.revision, formats: ['mp4'], approvalToken: approval.approvalToken }, 'deliver');
-await call('deliver.manifest', { action: 'manifest', projectId: id, revision: status.revision }, 'deliver');
+await call('deliver.export', { action: 'export', projectId: id, revision: started.revision, formats: ['mp4'], approvalToken: approval.approvalToken }, 'deliver');
+await call('deliver.manifest', { action: 'manifest', projectId: id, revision: started.revision }, 'deliver');
+
+if (!status.verification || status.verification.ok !== true) {
+  throw new Error('render did not auto-verify: ' + JSON.stringify(status.verification));
+}
+console.log('OK   render auto-verification (ffprobe + full decode + seek)');
+
+const verifyRead = await call('verify.read', { action: 'read', projectId: id, revision: started.revision }, 'verify');
+if (!verifyRead.ok) throw new Error('verify.read reported problems: ' + JSON.stringify(verifyRead.problems));
+await call('verify.render', { action: 'render', projectId: id, revision: started.revision }, 'verify');
+const lint = await call('verify.lint', { action: 'lint', projectId: id }, 'verify');
+if (!lint.ok) throw new Error('lint reported blocking errors: ' + JSON.stringify(lint.errors));
+
+const versions = await call('version.list', { action: 'list', projectId: id }, 'version');
+if (!versions.versions.length || versions.missing.length) {
+  throw new Error('version.list has un-restorable snapshots: ' + JSON.stringify(versions.missing));
+}
+if (!versions.versions.some(v => v.revision === started.revision)) {
+  throw new Error('render revision has no snapshot: ' + started.revision);
+}
+console.log(`OK   version.list (${versions.count} snapshots, all restorable)`);
+const specAtR000 = await call('version.read', { action: 'read', projectId: id, revision: 'r000', path: 'spec.json', includeContent: true }, 'version');
+if (!specAtR000.content || typeof specAtR000.content !== 'string') throw new Error('version.read did not return spec content');
+await expectError('version.restore stale expectedRevision', {
+  action: 'restore', projectId: id, revision: 'r000', expectedRevision: 'r999'
+}, 'REVISION_CONFLICT', 'version');
+const restored = await call('version.restore', { action: 'restore', projectId: id, revision: 'r000', note: 'smoke rollback' }, 'version');
+const afterRestore = await call('project.get', { action: 'get', projectId: id, include: ['spec'] }, 'project');
+if (afterRestore.revision !== restored.revision) throw new Error('restore did not create a new revision');
+const r000Spec = JSON.parse(specAtR000.content);
+if (JSON.stringify(afterRestore.spec?.look ?? null) !== JSON.stringify(r000Spec.look ?? null)
+  || JSON.stringify(afterRestore.spec?.shots ?? null) !== JSON.stringify(r000Spec.shots ?? null)) {
+  throw new Error('restore did not roll look/shots back to r000');
+}
+console.log(`OK   version.restore (${restored.restoredFrom} -> ${restored.revision}, ${restored.files} files)`);
+const snap = await call('version.snapshot', { action: 'snapshot', projectId: id }, 'version');
+console.log(`OK   version.snapshot (${snap.files} files, stored ${snap.storedBytes} B)`);
+
 await call('feedback.note (legacy alias)', { projectId: id, note: '水墨风不错，第三镜字幕再大一点', author: 'smoke-test' }, 'feedback.note');
 await call('brand.memory (legacy alias)', { action: 'list' }, 'brand.memory');
 await call('director.taste (legacy alias)', { action: 'list' }, 'director.taste');

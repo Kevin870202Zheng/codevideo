@@ -10,6 +10,7 @@ export const config = {
   port: Number(process.env.CODEVIDEO_WORKBENCH_PORT || 4317),
   host: process.env.CODEVIDEO_WORKBENCH_HOST || '127.0.0.1',
   ffmpeg: process.env.CODEVIDEO_FFMPEG || '',
+  ffprobe: process.env.CODEVIDEO_FFPROBE || '',
   noWorkbench: process.env.CODEVIDEO_SKIP_WORKBENCH === '1',
   viewport: { width: 1920, height: 1080 },
   maxDuration: 120,
@@ -40,6 +41,28 @@ export function findFfmpeg() {
       }
     }
   } catch { /* ignore */ }
+  return null;
+}
+
+export function findFfprobe() {
+  const candidates = [
+    config.ffprobe,
+    '/opt/homebrew/bin/ffprobe',
+    '/usr/local/bin/ffprobe',
+    path.join(home, '.homebrew/bin/ffprobe'),
+    '/usr/bin/ffprobe'
+  ].filter(Boolean);
+  for (const p of candidates) {
+    try {
+      if (fs.statSync(p).isFile()) return p;
+    } catch { /* ignore */ }
+  }
+  // Prefer a sibling of the ffmpeg binary (homebrew / system installs).
+  const ffmpeg = findFfmpeg();
+  if (ffmpeg) {
+    const sibling = path.join(path.dirname(ffmpeg), 'ffprobe');
+    try { if (fs.statSync(sibling).isFile()) return sibling; } catch { /* ignore */ }
+  }
   return null;
 }
 

@@ -1,0 +1,54 @@
+import { getProject, projectFileExists } from './store.js';
+import { validateSpec } from './schema.js';
+import { validateScene } from './validator.js';
+import { now } from './util.js';
+
+/**
+ * Unified project lint: spec schema + scene structure. Structural errors block
+ * rendering; warnings never do. Pass {runtime:true} to also run the double-render
+ * determinism check (slower, opens Chrome).
+ */
+export async function lintProject(id, { runtime = false } = {}) {
+  const meta = await getProject(id);
+  const spec = meta.spec || {};
+  const errors = [];
+  const warnings = [];
+
+  const specCheck = validateSpec(spec);
+  for (const e of specCheck.errors) errors.push({ scope: 'spec', code: 'SPEC_INVALID', path: e.path, message: e.message });
+  for (const w of specCheck.warnings) warnings.push({ scope: 'spec', code: 'SPEC_WARNING', message: w });
+
+  if (!(Number(spec.duration) > 0)) {
+    errors.push({ scope: 'spec', code: 'BAD_DURATION', message: 'duration must be greater than 0' });
+  }
+  if (!Array.isArray(spec.shotOrder) || !spec.shotOrder.length) {
+    warnings.push({ scope: 'spec', code: 'NO_SHOTS', message: 'no shotOrder yet; run plan(action:"storyboard") for timed shots' });
+  }
+
+  const sceneExists = await projectFileExists(id, 'scene/index.html');
+  if (!sceneExists) {
+    errors.push({ scope: 'scene', code: 'NO_SCENE', message: 'scene/index.html is missing; run scene(action:"build") before rendering' });
+  } else {
+    const scene = await validateScene(id, { runtime });
+    for (const e of scene.errors) errors.push({ scope: 'scene', code: e.rule, file: e.file, line: e.line, message: e.message });
+    for (const w of scene.warnings) warnings.push({ scope: 'scene', code: w.rule, file: w.file, message: w.message });
+    if (scene.determinism) {
+      warnings.push({
+        scope: 'scene', code: 'DETERMINISM',
+        message: scene.determinism.ok ? `same t produced the same frame (${scene.determinism.t}s)` : 'same t produced different frames'
+      });
+    }
+  }
+
+  return {
+    projectId: id,
+    revision: meta.revision,
+    stage: meta.stage,
+    ok: errors.length === 0,
+    blocking: errors.length > 0,
+    errors,
+    warnings,
+    runtime,
+    checkedAt: now()
+  };
+}

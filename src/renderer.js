@@ -1,4 +1,5 @@
 import path from 'node:path';
+import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import { once } from 'node:events';
 import { spawn, execFile } from 'node:child_process';
@@ -9,6 +10,7 @@ import { ensureDir, sha256, makeId, now, fileExists } from './util.js';
 import { getProject, writeProjectFile, artifactPath } from './store.js';
 import { compileScore } from './score.js';
 import { isPathtrace, pathtraceConfig, pathtraceFingerprint } from './pathtrace.js';
+import { verifyRender } from './verify.js';
 
 let browser = null;
 let chromeBrowser = null;
@@ -611,7 +613,7 @@ function ffmpegArgs({ fps, width, height, audioPath, outPath, scaleTo = null, mo
   return args;
 }
 
-export async function renderSegment(id, { range = null, profile = {}, onProgress = null, events = null } = {}) {
+export async function renderSegment(id, { range = null, profile = {}, onProgress = null, events = null, revision = null } = {}) {
   const exe = findFfmpeg();
   if (!exe) throw Object.assign(new Error('ffmpeg not found. Set CODEVIDEO_FFMPEG or install ffmpeg.'), { code: 'NO_FFMPEG' });
   const meta = await getProject(id);
@@ -634,7 +636,9 @@ export async function renderSegment(id, { range = null, profile = {}, onProgress
   const fp = await sceneFingerprint(dir, specMethodFingerprint(spec) + `|video|${highQuality}`);
   const extra = pathtraceExtra(spec, 'video');
   const samples = isPathtrace(spec) ? pathtraceConfig(spec).samples : 0;
-  const rev = meta.revision;
+  // Render into the revision the job was started for, not whatever revision is
+  // current by the time the worker picks the job up.
+  const rev = revision || meta.revision;
   const revDir = path.join(meta.dir, 'renders', rev);
   await ensureDir(revDir);
   const outPath = path.join(revDir, range ? `segment_${start}_${end}.mp4` : 'out.mp4');
@@ -720,6 +724,7 @@ export async function makeContactSheet(id, savedPaths, output, { cols = 4, thumb
   await fsp.writeFile(list, body, 'utf8');
   const run = promisify(execFile);
   try {
+    await ensureDir(path.dirname(output));
     await run(exe, ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', list,
       '-vf', `scale=${thumbWidth}:-2,tile=${cols}x${rows}`, '-frames:v', '1', output]);
     return output;
@@ -742,13 +747,31 @@ export class JobManager {
       job.status = 'rendering';
       try {
         const result = await renderSegment(id, {
-          range, profile, events,
+          range, profile, events, revision,
           onProgress: p => { job.progress = Math.round((p.frame / p.total) * 100); }
         });
         job.progress = 100;
-        job.status = 'done';
         job.result = { path: result.path, frames: result.frames, fps: result.fps };
         job.frameHashes = result.frameHashes;
+        job.frameHashDigest = result.frameHashes?.length
+          ? crypto.createHash('sha256').update(result.frameHashes.join('')).digest('hex')
+          : null;
+        // Verification runs before status flips to 'done', so a poller that sees
+        // 'done' always sees the verification result too.
+        try {
+          const verification = await verifyRender(id, revision, {
+            expected: { fps: result.fps, width: result.width, height: result.height, frames: result.frames }
+          });
+          job.verification = {
+            ok: verification.ok,
+            path: verification.path || null,
+            problems: verification.problems,
+            checks: verification.checks.length
+          };
+        } catch (e) {
+          job.verification = { ok: false, error: e.message };
+        }
+        job.status = 'done';
       } catch (e) {
         job.status = 'failed';
         job.error = { code: e.code || 'RENDER_FAILED', message: e.message };
@@ -762,7 +785,11 @@ export class JobManager {
   status(jobId) {
     const j = this.jobs.get(jobId);
     if (!j) throw Object.assign(new Error(`Unknown job: ${jobId}`), { code: 'JOB_NOT_FOUND' });
-    return { jobId: j.jobId, projectId: j.projectId, status: j.status, progress: j.progress, result: j.result, error: j.error, createdAt: j.createdAt, updatedAt: j.updatedAt };
+    return {
+      jobId: j.jobId, projectId: j.projectId, status: j.status, progress: j.progress,
+      result: j.result, error: j.error, verification: j.verification || null,
+      frameHashDigest: j.frameHashDigest || null, createdAt: j.createdAt, updatedAt: j.updatedAt
+    };
   }
 
   hashes(jobId) { return this.jobs.get(jobId)?.frameHashes || null; }

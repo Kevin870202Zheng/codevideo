@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fsp from 'node:fs/promises';
 import fs from 'node:fs';
-import { config } from './config.js';
+import { config, log } from './config.js';
 import { ensureDir, writeJson, readJson, fileExists, safeJoin, now, makeId, setPath, nextStage } from './util.js';
 
 const ROOT = config.workspace;
@@ -54,6 +54,7 @@ export async function createProject(input) {
   });
   await writeJson(path.join(dir, 'spec.json'), spec);
   await fsp.writeFile(path.join(dir, 'history/decisions.md'), `# ${spec.title}\n\n`);
+  await captureInitialSnapshot(id);
   return { projectId: id, workspacePath: dir, specPath: path.join(dir, 'spec.json'), stage: 'brief' };
 }
 
@@ -106,7 +107,28 @@ export async function nextRevision(id, note = '') {
   const rev = `r${String(n).padStart(3, '0')}`;
   await saveMeta(id, { revision: rev });
   if (note) await appendDecision(id, `Revision ${rev}: ${note}`);
+  await captureRevisionSnapshot(id, rev, note);
   return rev;
+}
+
+// Snapshot capture lives in versions.js, which imports this module. The dynamic
+// import keeps the dependency acyclic and never blocks the write if a snapshot fails.
+async function captureRevisionSnapshot(id, rev, note = '') {
+  try {
+    const { captureSnapshot } = await import('./versions.js');
+    await captureSnapshot(id, rev, { note });
+  } catch (e) {
+    log(`WARN snapshot failed for ${id} ${rev}: ${e.message}`);
+  }
+}
+
+async function captureInitialSnapshot(id) {
+  try {
+    const { captureSnapshot } = await import('./versions.js');
+    await captureSnapshot(id, 'r000', { note: 'project created' });
+  } catch (e) {
+    log(`WARN snapshot failed for ${id} r000: ${e.message}`);
+  }
 }
 
 export async function appendDecision(id, text) {

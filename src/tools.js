@@ -36,6 +36,9 @@ import { listMaterials, readMaterial, recommendMaterials, applyMaterial } from '
 import { buildPathtraceScene, pathtraceRuntimeInfo, pathtraceConfig, isPathtrace } from './pathtrace.js';
 import { addAsset, listAssets, readAsset, bindAsset, removeAsset } from './assets.js';
 import { validateSpec, assertValidSpec } from './schema.js';
+import { listVersions, readVersion, restoreVersion, ensureCurrentSnapshot, captureSnapshot } from './versions.js';
+import { verifyRender, readVerify } from './verify.js';
+import { lintProject } from './lint.js';
 import { estimateBudget } from './budget.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -195,7 +198,8 @@ const WRITE_TOOLS = new Set([
   'workflow.create', 'workflow.run', 'workflow.resume', 'workflow.publish',
   'material.apply',
   'pathtrace.configure',
-  'asset.add', 'asset.bind', 'asset.remove'
+  'asset.add', 'asset.bind', 'asset.remove',
+  'version.restore'
 ]);
 
 const WRITE_INNER_ACTIONS = new Map([
@@ -649,12 +653,13 @@ export async function registerTools(server) {
       const built = await buildPathtraceScene(projectId, spec);
       await saveSpec(projectId, spec, 'scene.build(pathtrace)');
       await advanceStage(projectId, 'built');
+      const revision = await nextRevision(projectId, 'scene.build(pathtrace)');
       const d = Number(spec.duration || 15);
       const stills = await renderStills(projectId, [d * 0.5], { ...previewSize(spec, 640), save: true });
       await makeContactSheet(projectId, stills.map(s => s.path), artifactPath(projectId, meta.revision, 'contact.png'));
       await advanceStage(projectId, 'previewed');
       return pack(withNext(projectId, {
-        projectId, ok: true, mode: 'pathtrace', built,
+        projectId, ok: true, mode: 'pathtrace', built, revision,
         previewPaths: stills.map(s => s.path), stage: 'previewed',
         note: 'Path-trace preview uses previewSamples; final render uses samples. See budget.estimate for offline hours.'
       }), imageBlocks(stills));
@@ -676,12 +681,13 @@ export async function registerTools(server) {
       return pack({ projectId, ok: false, validation, fix: 'Fix the listed errors and call scene.build(mode:"custom", code) again.' });
     }
     await advanceStage(projectId, 'built');
+    const revision = await nextRevision(projectId, `scene.build(${mode})`);
     const d = Number(spec.duration || 15);
     const stills = await renderStills(projectId, [d * 0.15, d * 0.5, d * 0.85], { ...previewSize(spec, 640), save: true });
     await makeContactSheet(projectId, stills.map(s => s.path), artifactPath(projectId, meta.revision, 'contact.png'));
     await advanceStage(projectId, 'previewed');
     return pack(withNext(projectId, {
-      projectId, ok: true, mode, validation: { ok: true, warnings: validation.warnings, anchors: validation.anchors.length },
+      projectId, ok: true, mode, revision, validation: { ok: true, warnings: validation.warnings, anchors: validation.anchors.length },
       previewPaths: stills.map(s => s.path), stage: 'previewed'
     }), imageBlocks(stills));
   }));
@@ -815,6 +821,7 @@ export async function registerTools(server) {
     }
     const outDir = path.join(meta.dir, 'deliverables', rev);
     await fsp.mkdir(outDir, { recursive: true });
+    const verification = await readVerify(projectId, rev);
     const artifacts = [];
     for (const fmt of formats) {
       const target = path.join(outDir, `final_${rev}.${fmt}`);
@@ -826,10 +833,21 @@ export async function registerTools(server) {
       const st = await fsp.stat(target);
       artifacts.push({ format: fmt, path: target, bytes: st.size, human: humanBytes(st.size) });
     }
+    if (verification) {
+      const target = path.join(outDir, 'verify.json');
+      await fsp.writeFile(target, JSON.stringify(verification, null, 2));
+    }
     const manifest = await buildManifest(projectId, rev, artifacts);
+    manifest.verification = verification
+      ? { ok: verification.ok, checks: verification.checks?.length || 0, problems: verification.problems || [], path: 'verify.json' }
+      : { ok: null, note: 'no verify.json at this revision; run verify(action:"run")' };
     await fsp.writeFile(path.join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
     await advanceStage(projectId, 'delivered');
-    return pack(withNext(projectId, { projectId, revision: rev, artifacts, manifest: path.join(outDir, 'manifest.json'), stage: 'delivered' }));
+    return pack(withNext(projectId, {
+      projectId, revision: rev, artifacts,
+      verification: manifest.verification,
+      manifest: path.join(outDir, 'manifest.json'), stage: 'delivered'
+    }));
   }));
 
   defineTool('deliver.manifest', {
@@ -843,6 +861,75 @@ export async function registerTools(server) {
   }, wrap(async ({ projectId, revision, note, author = 'human' }) => {
     await appendDecision(projectId, `[${author}${revision ? '@' + revision : ''}] ${note}`);
     return pack({ projectId, savedTo: path.join(projectDir(projectId), 'history/decisions.md'), ok: true });
+  }));
+
+  defineTool('version.list', {
+    description: 'List revision snapshots with restorability. Every write creates one; blobs are content-addressed and gzipped.',
+    inputSchema: { projectId: z.string(), deep: z.boolean().default(true) }
+  }, wrap(async ({ projectId, deep }) => pack(withNext(projectId, await listVersions(projectId, { deep })))));
+
+  defineTool('version.read', {
+    description: 'Read one snapshot manifest, optionally the exact bytes of a file at that revision.',
+    inputSchema: {
+      projectId: z.string(), revision: z.string(),
+      path: z.string().optional(), includeContent: z.boolean().default(false)
+    }
+  }, wrap(async ({ projectId, revision, path: rel = '', includeContent }) => {
+    return pack(withNext(projectId, await readVersion(projectId, revision, { rel, includeContent })));
+  }));
+
+  defineTool('version.restore', {
+    description: 'Restore spec.json and scene/** from a snapshot. Creates a new revision; history is never rewritten.',
+    inputSchema: { projectId: z.string(), revision: z.string(), note: z.string().optional() }
+  }, wrap(async ({ projectId, revision, note = '' }) => {
+    const r = await restoreVersion(projectId, revision, { note });
+    return pack(withNext(projectId, { ok: true, ...r, stage: 'built' }));
+  }));
+
+  defineTool('version.snapshot', {
+    description: 'Capture a snapshot of the current revision without changing it. Usually unnecessary: every write snapshots itself.',
+    inputSchema: { projectId: z.string(), note: z.string().optional() }
+  }, wrap(async ({ projectId, note = '' }) => {
+    const meta = await getProject(projectId);
+    const manifest = await ensureCurrentSnapshot(projectId).then(() => captureSnapshot(projectId, meta.revision, { note: note || 'manual snapshot' }));
+    return pack(withNext(projectId, {
+      ok: true, projectId, revision: meta.revision,
+      files: manifest.files.length, sceneFiles: manifest.counts.scene,
+      bytes: manifest.totalBytes, storedBytes: manifest.storedBytes
+    }));
+  }));
+
+  defineTool('verify.render', {
+    description: 'Technically verify a rendered out.mp4: ffprobe container/streams, resolution, fps, duration, full decode and first/middle/last seek. Writes renders/<rev>/verify.json.',
+    inputSchema: {
+      projectId: z.string(), revision: z.string().optional(),
+      expected: z.object({
+        fps: z.number().optional(), width: z.number().optional(),
+        height: z.number().optional(), frames: z.number().optional()
+      }).optional()
+    }
+  }, wrap(async ({ projectId, revision, expected }) => {
+    const result = await verifyRender(projectId, revision || null, { expected: expected || null });
+    return pack(withNext(projectId, result));
+  }));
+
+  defineTool('verify.read', {
+    description: 'Read the stored verification report for a revision, if one exists.',
+    inputSchema: { projectId: z.string(), revision: z.string().optional() }
+  }, wrap(async ({ projectId, revision }) => {
+    const meta = await getProject(projectId);
+    const rev = revision || meta.revision;
+    const report = await readVerify(projectId, rev);
+    if (!report) throw Object.assign(new Error(`No verification report for ${rev}; run verify(action:"run")`), { code: 'VERIFY_MISSING' });
+    return pack(withNext(projectId, { ...report, found: true }));
+  }));
+
+  defineTool('verify.lint', {
+    description: 'Unified project lint: spec schema plus scene structure. runtime:true also opens Chrome for a determinism check.',
+    inputSchema: { projectId: z.string(), runtime: z.boolean().default(false) }
+  }, wrap(async ({ projectId, runtime }) => {
+    const r = await lintProject(projectId, { runtime });
+    return pack(withNext(projectId, r));
   }));
 
   async function applySpecChange(projectId, note, mutator, previewAt = null) {
@@ -1556,6 +1643,7 @@ async function buildManifest(projectId, revision, artifacts) {
       projectAssets: meta.spec.assets || [],
       note: 'Agent-supplied reference/production assets with source, license, author and SHA-256. Render bindings require a usable licence or human rights confirmation.'
     },
+    verification: await readVerify(projectId, rev).then(v => v ? { ok: v.ok, checks: v.checks?.length || 0, problems: v.problems || [] } : null).catch(() => null),
     c2pa: 'not embedded in MVP',
     licenseNote: 'Style library: free to share, must not be resold as a paid course or paid skill; upstream attribution required.',
     artifacts
