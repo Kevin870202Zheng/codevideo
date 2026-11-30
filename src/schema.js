@@ -1,0 +1,118 @@
+import { z } from 'zod';
+
+const looseObject = z.object({}).passthrough();
+
+export const SPEC_SCHEMA_VERSION = 1;
+
+export const specSchema = z.object({
+  title: z.string().min(1).optional(),
+  brief: z.string().optional(),
+  aspect: z.enum(['16:9', '9:16', '1:1', '4:3']).optional(),
+  duration: z.number().min(2).max(120).optional(),
+  fps: z.number().int().min(12).max(60).optional(),
+  resolution: z.enum(['720p', '1080p', '4K']).optional(),
+  outputFormats: z.array(z.enum(['mp4', 'mov', 'gif', 'webm'])).optional(),
+  bpm: z.number().min(40).max(200).optional(),
+  styleIds: z.array(z.string()).optional(),
+  stylePrompt: z.string().optional(),
+  references: z.array(looseObject).optional(),
+  constraints: z.object({
+    safeInset: z.union([z.string(), z.number()]).optional(),
+    forbid: z.array(z.string()).optional()
+  }).passthrough().optional(),
+  audio: z.object({
+    type: z.enum(['none', 'bgm', 'sfx', 'voice', 'voice+bgm']).optional(),
+    music: z.string().optional(),
+    voice: z.boolean().optional()
+  }).passthrough().optional(),
+  shots: z.record(z.string(), z.object({
+    start: z.number().optional(),
+    end: z.number().optional(),
+    text: z.string().optional(),
+    caption: z.string().optional(),
+    camera: z.string().optional(),
+    emphasis: z.string().optional()
+  }).passthrough()).optional(),
+  shotOrder: z.array(z.string()).optional(),
+  threeAngles: z.array(z.string()).optional(),
+  sceneMode: z.enum(['template', 'custom', 'pathtrace']).optional(),
+  renderer: z.enum(['canvas2d', 'webgl', 'webgpu-pathtrace', 'pathtrace']).optional(),
+  pathtrace: z.object({
+    samples: z.number().int().min(1).max(4096).optional(),
+    previewSamples: z.number().int().min(1).max(512).optional(),
+    bounces: z.number().int().min(1).max(20).optional(),
+    seed: z.number().int().min(0).optional(),
+    denoiser: z.enum(['auto', 'oidn', 'jnlm', 'none']).optional(),
+    toneMapping: z.string().optional(),
+    backend: z.enum(['auto', 'webgpu', 'webgl']).optional(),
+    scene: z.enum(['materials', 'rainy-night', 'rainy-night-woman']).optional(),
+    hdri: z.string().optional(),
+    character: z.string().optional(),
+    characterOptions: looseObject.optional(),
+    prop: looseObject.optional(),
+    animation: looseObject.optional(),
+    groundTextures: z.object({
+      albedo: z.string().optional(), roughness: z.string().optional(), normal: z.string().optional()
+    }).passthrough().optional(),
+    fStop: z.number().min(0).optional()
+  }).passthrough().optional(),
+  look: looseObject.optional(),
+  score: looseObject.optional(),
+  facts: z.array(z.union([z.string(), looseObject])).optional(),
+  assets: z.array(looseObject).optional(),
+  brand: looseObject.optional(),
+  methods: z.array(z.object({
+    id: z.string(),
+    appliedAt: z.string().optional(),
+    inputs: looseObject.optional()
+  }).passthrough()).optional(),
+  materials: z.array(z.object({
+    id: z.string(),
+    appliedAt: z.string().optional(),
+    parameters: looseObject.optional(),
+    shaderCost: z.union([z.string(), z.number()]).optional(),
+    target: z.string().nullable().optional()
+  }).passthrough()).optional(),
+  hook: looseObject.optional(),
+  matchCut: looseObject.optional(),
+  storyArc: looseObject.optional(),
+  payoff: looseObject.optional(),
+  testMatrix: looseObject.optional(),
+  plan: looseObject.optional(),
+  requireFacts: z.boolean().optional(),
+  requireScopeDiff: z.boolean().optional(),
+  review: looseObject.optional(),
+  createdAt: z.string().optional()
+}).passthrough();
+
+export function validateSpec(spec) {
+  const result = specSchema.safeParse(spec || {});
+  const errors = result.success ? [] : result.error.issues.map(i => ({
+    path: i.path.join('.') || '(root)',
+    message: i.message
+  }));
+  const warnings = [];
+  const s = spec || {};
+  if (/\d|\$|%/.test(String(s.brief || '')) && !(s.facts?.length)) {
+    warnings.push('brief 含数字但未登记 facts；导演验收会标记为 unverified。');
+  }
+  if (s.methods?.length && !s.plan) {
+    warnings.push('已绑定方法但没有创作计划；建议先 plan.propose。');
+  }
+  if (s.look?.shader && (s.look?.supersample || s.quality === 'high')) {
+    warnings.push('WebGL shader + 2× 超采样会显著增加渲染时间。');
+  }
+  if (s.sceneMode === 'custom' && !(s.constraints?.forbid || []).includes('Math.random')) {
+    warnings.push('custom 场景未在 constraints.forbid 列出 Math.random。');
+  }
+  return { ok: errors.length === 0, errors, warnings, schemaVersion: SPEC_SCHEMA_VERSION };
+}
+
+export function assertValidSpec(spec, note = '') {
+  const result = validateSpec(spec);
+  if (!result.ok) {
+    const msg = result.errors.map(e => `${e.path}: ${e.message}`).join('; ');
+    throw Object.assign(new Error(`Invalid spec${note ? ' (' + note + ')' : ''}: ${msg}`), { code: 'SPEC_INVALID', details: result });
+  }
+  return result;
+}
