@@ -118,3 +118,12 @@ export function nextStage(stage) {
   const i = o.indexOf(stage);
   return i < 0 || i >= o.length - 1 ? stage : o[i + 1];
 }
+
+/** Frame size for a preview of the given aspect, long edge in pixels. */
+export function previewSizeFor(spec, longEdge = 960) {
+  const a = spec?.aspect || '16:9';
+  if (a === '9:16') return { width: Math.round(longEdge * 9 / 16), height: longEdge };
+  if (a === '1:1') return { width: longEdge, height: longEdge };
+  if (a === '4:3') return { width: longEdge, height: Math.round(longEdge * 3 / 4) };
+  return { width: longEdge, height: Math.round(longEdge * 9 / 16) };
+}

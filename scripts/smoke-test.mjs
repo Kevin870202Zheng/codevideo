@@ -118,6 +118,28 @@ await call('verify.render', { action: 'render', projectId: id, revision: started
 const lint = await call('verify.lint', { action: 'lint', projectId: id }, 'verify');
 if (!lint.ok) throw new Error('lint reported blocking errors: ' + JSON.stringify(lint.errors));
 
+const tl0 = await call('spec.timeline (read)', { action: 'timeline', projectId: id }, 'spec');
+if (tl0.shots.length >= 2) {
+  if (tl0.problems.length) throw new Error('timeline has problems before edit: ' + tl0.problems.join('; '));
+  const first = tl0.shots[0], last = tl0.shots[tl0.shots.length - 1];
+  const tl1 = await call('spec.timeline (text edit)', {
+    action: 'timeline', projectId: id, expectedRevision: tl0.revision,
+    edits: [{ shotId: first.id, text: 'timeline smoke', caption: '边界编辑' }]
+  }, 'spec');
+  if (tl1.revision === tl0.revision) throw new Error('timeline edit did not create a revision');
+  await expectError('spec.timeline stale expectedRevision', {
+    action: 'timeline', projectId: id, expectedRevision: tl0.revision, edits: [{ shotId: first.id, text: 'stale' }]
+  }, 'REVISION_CONFLICT', 'spec');
+  await expectError('spec.timeline last shot length', {
+    action: 'timeline', projectId: id, edits: [{ shotId: last.id, duration: last.duration + 1 }]
+  }, 'TIMELINE_INVALID', 'spec');
+  await expectError('spec.timeline boundary too close', {
+    action: 'timeline', projectId: id, edits: [{ shotId: first.id, endAt: first.start + 0.05 }]
+  }, 'TIMELINE_INVALID', 'spec');
+} else {
+  throw new Error('smoke project has fewer than two shots; timeline checks cannot run');
+}
+
 const versions = await call('version.list', { action: 'list', projectId: id }, 'version');
 if (!versions.versions.length || versions.missing.length) {
   throw new Error('version.list has un-restorable snapshots: ' + JSON.stringify(versions.missing));

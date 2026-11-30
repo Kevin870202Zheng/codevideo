@@ -1,6 +1,7 @@
 const $ = s => document.querySelector(s);
 const main = $('#main');
 let current = null, tab = 'overview', homeMode = 'projects', homeFilter = '全部', homeQuery = '';
+let lastDetail = null, tlSelected = null, tlFrameSeq = 0, tlRevision = null, tlFocusT = null;
 let projectsCache = [], methodsCache = [], workflowsCache = [], materialsCache = [], assetsCache = [];
 
 async function api(p, opts) {
@@ -309,7 +310,7 @@ function renderShell(d) {
       </div>
       <div class="notice">这是人工审阅界面。机器只证明“没坏”；好不好看需要你亲眼看、亲耳听。导出必须点击下方批准。</div>
       <div class="tabs">
-        ${['overview', 'plan', 'shots', 'spec', 'qa', 'director', 'history'].map(t => `<div class="tab ${tab === t ? 'active' : ''}" data-tab="${t}">${{ overview: '概览', plan: '创作计划', shots: '分镜', spec: '规格源码', qa: 'QA 与成片', director: '导演审阅', history: '决策记录' }[t]}</div>`).join('')}
+        ${['overview', 'plan', 'shots', 'timeline', 'spec', 'qa', 'director', 'history'].map(t => `<div class="tab ${tab === t ? 'active' : ''}" data-tab="${t}">${{ overview: '概览', plan: '创作计划', shots: '分镜', timeline: '时间轴', spec: '规格源码', qa: 'QA 与成片', director: '导演审阅', history: '决策记录' }[t]}</div>`).join('')}
       </div>
       <div id="pane"></div>
     </div>`;
@@ -319,7 +320,9 @@ function renderShell(d) {
 }
 
 function renderPane(d) {
+  lastDetail = d;
   const pane = $('#pane');
+  if (tab === 'timeline') { renderTimelinePane(d, pane); return; }
   if (tab === 'overview') {
     const s = d.spec;
     pane.innerHTML = `<div class="grid"><div>
@@ -417,8 +420,10 @@ function renderPane(d) {
     $('#saveSpec').onclick = async () => {
       try {
         const obj = JSON.parse($('#specEdit').value);
-        await api(`/api/projects/${current}/spec`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
-        $('#saveMsg').textContent = '已保存'; toast('规格已保存');
+        const r = await api(`/api/projects/${current}/spec`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision: d.project.revision, spec: obj }) });
+        if (r.ok === false) { $('#saveMsg').textContent = r.message; toast(r.message); return; }
+        $('#saveMsg').textContent = '已保存为 ' + r.revision; toast('规格已保存：' + r.revision);
+        loadAll();
       } catch (e) { $('#saveMsg').textContent = 'JSON 错误：' + e.message; }
     };
   } else if (tab === 'qa') {
@@ -456,6 +461,200 @@ function renderPane(d) {
     pane.innerHTML = `<div class="card"><h2>决策记录</h2><pre id="hist">加载中…</pre></div>`;
     fetch(`/api/projects/${current}/file?path=history/decisions.md`).then(r => r.text()).then(t => { const el = $('#hist'); if (el) el.textContent = t; });
   }
+}
+
+/* ---------- timeline (v0.7) ---------- */
+function tlTrackPct(t, dur) { return dur > 0 ? Math.min(100, Math.max(0, (t / dur) * 100)) : 0; }
+
+async function tlShowFrame(t) {
+  const seq = ++tlFrameSeq;
+  const img = $('#tlFrame');
+  if (!img) return;
+  try {
+    const started = performance.now();
+    const r = await api(`/api/projects/${current}/proxy`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ times: [t], longEdge: 320 }) });
+    if (seq !== tlFrameSeq || !$('#tlFrame')) return;
+    const f = r.frames[0];
+    $('#tlFrame').src = `data:${f.mimeType};base64,${f.data}`;
+    $('#tlFrameInfo').textContent = `t=${f.t.toFixed(2)}s · proxy ${r.width}×${r.height} · 服务端 ${r.ms} ms · 往返 ${Math.round(performance.now() - started)} ms`;
+  } catch (e) {
+    if ($('#tlFrameInfo')) $('#tlFrameInfo').textContent = '帧预览失败：' + e.message;
+  }
+}
+
+async function tlCommit(body, okMsg) {
+  try {
+    const r = await api(`/api/projects/${current}/timeline`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision: tlRevision, ...body }) });
+    if (r.ok === false) { toast(r.message); return false; }
+    toast(`${okMsg} → ${r.revision}`);
+    return true;
+  } catch (e) {
+    toast(e.message);
+    return false;
+  }
+}
+
+async function renderTimelinePane(d, pane) {
+  pane.innerHTML = '<div style="color:var(--muted)">读取时间轴…</div>';
+  const [tl, vs] = await Promise.all([
+    api(`/api/projects/${current}/timeline`),
+    api(`/api/projects/${current}/versions`)
+  ]);
+  if (tab !== 'timeline' || !pane.isConnected) return;
+  const shots = tl.shots;
+  tlRevision = tl.revision;
+  if (!tlSelected || !shots.some(s => s.id === tlSelected)) tlSelected = shots[0]?.id || null;
+  const sel = shots.find(s => s.id === tlSelected);
+  const idx = shots.findIndex(s => s.id === tlSelected);
+  const pct = t => tlTrackPct(t, tl.duration);
+  const restorable = vs.versions.filter(v => v.restorable);
+
+  pane.innerHTML = `
+    <div class="card">
+      <h2>时间轴 <span class="badge">${esc(tl.revision)}</span> <span style="color:var(--muted);font-size:12px;font-weight:400">点击轨道看对应帧；拖动镜头之间的黄色边界调整转场时间</span></h2>
+      ${tl.problems.length ? `<div class="notice">时间轴问题：${tl.problems.map(esc).join('；')}</div>` : ''}
+      ${tl.timingBoundToScene ? '<div class="notice">custom 场景的画面不读取 spec.shots 时间：这里改的是规格，画面要 scene.patch 才会跟随。</div>' : ''}
+      <div class="tl-track" id="tlTrack">
+        ${shots.map(s => `<div class="tl-shot ${s.id === tlSelected ? 'sel' : ''}" data-id="${esc(s.id)}" style="left:${pct(s.start)}%;width:${pct(s.end) - pct(s.start)}%"><span>${esc(s.id)} · ${s.duration}s</span></div>`).join('')}
+        ${shots.slice(0, -1).map(s => `<div class="tl-handle" data-id="${esc(s.id)}" data-t="${s.end}" style="left:${pct(s.end)}%"></div>`).join('')}
+        <div class="tl-playhead" id="tlHead" style="left:0%"></div>
+      </div>
+      <div class="tl-scale"><span>0s</span><span>${tl.duration}s</span></div>
+    </div>
+    <div class="tl-grid">
+      <div class="card">
+        <h2>帧预览（proxy，用于拖动和点选）</h2>
+        <div class="tl-preview"><img id="tlFrame" alt="点击轨道查看帧"></div>
+        <div id="tlFrameInfo" style="color:var(--muted);font-size:12px;margin-top:6px">点击轨道查看帧</div>
+      </div>
+      <div class="card tl-inspector">
+        ${sel ? `
+        <h2>镜头 ${esc(sel.id)} · ${sel.start}s–${sel.end}s</h2>
+        <label>时长（秒）<input id="tlDur" type="number" step="0.1" min="0.2" value="${sel.duration}" ${idx === shots.length - 1 ? 'disabled' : ''}></label>
+        ${idx === shots.length - 1 ? '<div style="color:var(--dim);font-size:11px">末镜头时长 = 总时长 − 前面的镜头；要改请调前面的镜头或规格时长。</div>' : ''}
+        <label>镜头运动<input id="tlCam" value="${esc(sel.camera)}"></label>
+        <label>文字<input id="tlText" value="${esc(sel.text)}"></label>
+        <label>字幕<input id="tlCap" value="${esc(sel.caption)}"></label>
+        <div class="row" style="margin-top:10px"><button id="tlApply">应用</button>
+          <button class="ghost" id="tlUp" ${idx <= 0 ? 'disabled' : ''}>前移</button>
+          <button class="ghost" id="tlDown" ${idx >= shots.length - 1 ? 'disabled' : ''}>后移</button>
+          <span id="tlMsg" style="color:var(--muted);font-size:12px"></span></div>
+        <div class="notice" style="margin-top:12px">改时长时，后面相邻的镜头整体平移；末镜头吸收余量。总长超过 ${tl.duration}s 会被拒绝，需要先改规格时长。</div>`
+        : '<div style="color:var(--muted)">尚未生成分镜。先用 plan / scene 生成。</div>'}
+      </div>
+    </div>
+    <div class="card">
+      <h2>版本（每次改动都是快照；恢复 = 新版本，历史不删）</h2>
+      <table><thead><tr><th>revision</th><th>时间</th><th>备注</th><th>文件</th><th>状态</th><th></th></tr></thead><tbody>
+        ${vs.versions.slice().reverse().map(v => `<tr><td>${esc(v.revision)}${v.current ? ' <span class="pill ok">当前</span>' : ''}</td><td>${esc((v.capturedAt || '').slice(11, 19))}</td><td>${esc(v.note)}</td><td>${v.files}</td><td>${v.restorable ? '可恢复' : '<span style="color:#ff8a8a">不可恢复</span>'}</td><td>${v.current || !v.restorable ? '' : `<button class="ghost tl-restore" data-rev="${esc(v.revision)}">恢复为新版本</button>`}</td></tr>`).join('') || '<tr><td colspan="6">暂无快照</td></tr>'}
+      </tbody></table>
+    </div>
+    <div class="card">
+      <h2>A/B 对比（任意两个可恢复版本）</h2>
+      <div class="row">
+        <select id="cmpA">${restorable.map(v => `<option value="${esc(v.revision)}" ${v.revision === restorable[Math.max(0, restorable.length - 2)]?.revision ? 'selected' : ''}>${esc(v.revision)}</option>`).join('')}</select>
+        <span style="color:var(--muted)">vs</span>
+        <select id="cmpB">${restorable.map(v => `<option value="${esc(v.revision)}" ${v.revision === restorable[restorable.length - 1]?.revision ? 'selected' : ''}>${esc(v.revision)}</option>`).join('')}</select>
+        <button class="ghost" id="cmpGo">对比规格</button>
+      </div>
+      <div id="cmpOut" style="margin-top:12px"></div>
+    </div>`;
+
+  const track = pane.querySelector('#tlTrack');
+  track.onclick = ev => {
+    if (ev.target.closest('.tl-handle')) return;
+    const r = track.getBoundingClientRect();
+    const t = Math.min(tl.duration, Math.max(0, (ev.clientX - r.left) / r.width * tl.duration));
+    const hit = shots.find(x => t >= x.start && t < x.end) || shots[shots.length - 1];
+    tlFocusT = t;
+    if (hit && hit.id !== tlSelected) { tlSelected = hit.id; renderTimelinePane(d, pane); return; }
+    pane.querySelector('#tlHead').style.left = pct(t) + '%';
+    tlShowFrame(t);
+  };
+  track.querySelectorAll('.tl-handle').forEach(h => h.onpointerdown = ev => {
+    ev.preventDefault(); ev.stopPropagation();
+    h.setPointerCapture(ev.pointerId);
+    const r = track.getBoundingClientRect();
+    const i = shots.findIndex(s => s.id === h.dataset.id);
+    const left = shots[i], right = shots[i + 1];
+    const minT = left.start + 0.2, maxT = right.end - 0.2;
+    const t0 = Number(h.dataset.t);
+    let t = t0, lastSent = 0;
+    const toT = x => Math.min(maxT, Math.max(minT, (x - r.left) / r.width * tl.duration));
+    const block = id => track.querySelector(`.tl-shot[data-id="${id}"]`);
+    const paint = () => {
+      h.style.left = pct(t) + '%';
+      const a = block(left.id), b = block(right.id);
+      if (a) a.style.width = (pct(t) - pct(left.start)) + '%';
+      if (b) { b.style.left = pct(t) + '%'; b.style.width = (pct(right.end) - pct(t)) + '%'; }
+    };
+    h.onpointermove = e => {
+      t = toT(e.clientX);
+      paint();
+      if (Date.now() - lastSent > 180) { lastSent = Date.now(); tlShowFrame(Math.max(0, t - 0.01)); }
+    };
+    h.onpointerup = async () => {
+      h.onpointermove = null; h.onpointerup = null;
+      const snapped = Math.round(t * 1000) / 1000;
+      if (Math.abs(snapped - t0) < 0.001) return;
+      const ok = await tlCommit({ edits: [{ shotId: left.id, endAt: snapped }], note: `boundary ${left.id}|${right.id} -> ${snapped}s` }, `边界 ${snapped}s`);
+      await loadAll();
+      if (ok) tlShowFrame(Math.max(0, snapped - 0.01));
+    };
+  });
+
+  const applyBtn = pane.querySelector('#tlApply');
+  if (applyBtn) {
+    applyBtn.onclick = async () => {
+      const edit = { shotId: sel.id, text: pane.querySelector('#tlText').value, caption: pane.querySelector('#tlCap').value, camera: pane.querySelector('#tlCam').value };
+      const durEl = pane.querySelector('#tlDur');
+      const dur = durEl && !durEl.disabled ? Number(durEl.value) : sel.duration;
+      if (durEl && !durEl.disabled && Math.abs(dur - sel.duration) > 0.001) edit.duration = dur;
+      const ok = await tlCommit({ edits: [edit], note: `edit ${sel.id}` }, `镜头 ${sel.id} 已更新`);
+      if (!ok) { pane.querySelector('#tlMsg').textContent = '未写入（见提示）'; return; }
+      await loadAll();
+    };
+    const move = async delta => {
+      const ids = shots.map(s => s.id);
+      const j = idx + delta;
+      [ids[idx], ids[j]] = [ids[j], ids[idx]];
+      if (await tlCommit({ order: ids, note: `reorder ${sel.id}` }, '顺序已调整')) await loadAll();
+    };
+    pane.querySelector('#tlUp').onclick = () => move(-1);
+    pane.querySelector('#tlDown').onclick = () => move(1);
+  }
+  const focusT = tlFocusT ?? (sel ? (sel.start + sel.end) / 2 : 0);
+  tlFocusT = null;
+  pane.querySelector('#tlHead').style.left = pct(focusT) + '%';
+  tlShowFrame(focusT);
+
+  pane.querySelectorAll('.tl-restore').forEach(btn => btn.onclick = async () => {
+    const rev = btn.dataset.rev;
+    if (!confirm(`把 ${rev} 恢复为新版本？当前版本会保留在历史里。`)) return;
+    try {
+      const r = await api(`/api/projects/${current}/restore`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision: rev, expectedRevision: tlRevision }) });
+      if (r.ok === false) { toast(r.message); return; }
+      toast(`${rev} 已恢复为 ${r.revision}`);
+      tlSelected = null;
+      await loadAll();
+    } catch (e) { toast(e.message); }
+  });
+
+  pane.querySelector('#cmpGo').onclick = async () => {
+    const a = pane.querySelector('#cmpA').value, b = pane.querySelector('#cmpB').value;
+    const out = pane.querySelector('#cmpOut');
+    if (a === b) { out.innerHTML = '<span style="color:var(--muted)">选两个不同的版本</span>'; return; }
+    try {
+      const c = await api(`/api/projects/${current}/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`);
+      const vid = (rev, src) => src ? `<div><div style="color:var(--muted);font-size:12px">${esc(rev)}</div><video controls src="/api/projects/${current}/file?path=${encodeURIComponent(src)}"></video></div>` : `<div style="color:var(--muted);font-size:12px">${esc(rev)} 未渲染</div>`;
+      out.innerHTML = `
+        <div class="grid" style="grid-template-columns:1fr 1fr">${vid(a, c.videos.a)}${vid(b, c.videos.b)}</div>
+        <div style="margin:10px 0;color:var(--muted);font-size:12px">规格差异 ${c.changed} 项${c.changed > 80 ? '（仅显示前 80 项）' : ''}</div>
+        <table><thead><tr><th>路径</th><th>${esc(a)}</th><th>${esc(b)}</th></tr></thead><tbody>
+          ${c.changes.slice(0, 80).map(x => `<tr><td><code>${esc(x.path)}</code></td><td>${esc(JSON.stringify(x.from))}</td><td>${esc(JSON.stringify(x.to))}</td></tr>`).join('') || '<tr><td colspan="3">两个版本的规格相同</td></tr>'}
+        </tbody></table>`;
+    } catch (e) { out.innerHTML = `<span style="color:#ff8a8a">${esc(e.message)}</span>`; }
+  };
 }
 
 async function loadAll() {

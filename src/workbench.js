@@ -12,7 +12,12 @@ import { proposePlan, savePlan, loadPlan, issuePlanApproval } from './plan.js';
 import { listMaterials, applyMaterial } from './materials.js';
 import { listAssets } from './assets.js';
 import { estimateBudget } from './budget.js';
-import { writeJson, fileExists, safeJoin } from './util.js';
+import { fileExists, safeJoin, previewSizeFor } from './util.js';
+import { readTimeline, editTimeline } from './timeline.js';
+import { listVersions, readVersion, restoreVersion } from './versions.js';
+import { renderStills } from './renderer.js';
+import { assertValidSpec } from './schema.js';
+import { nextRevision } from './store.js';
 
 const PUBLIC = path.resolve('public');
 
@@ -55,6 +60,75 @@ async function serveArtifact(res, p) {
   headers['Content-Length'] = st.size;
   res.writeHead(200, headers);
   fs.createReadStream(p).pipe(res);
+}
+
+function failJson(res, e) {
+  const status = e.code === 'REVISION_CONFLICT' ? 409
+    : ['TIMELINE_INVALID', 'SPEC_INVALID', 'VERSION_NOT_RESTORABLE', 'NO_SCENE', 'TIMES_REQUIRED'].includes(e.code) ? 400
+    : e.code === 'NOT_FOUND' ? 404 : 500;
+  return json(res, { ok: false, applied: false, code: e.code || 'ERROR', message: e.message, ...(e.currentRevision ? { currentRevision: e.currentRevision } : {}), ...(e.problems ? { problems: e.problems } : {}) }, status);
+}
+
+function conflict(current, expected) {
+  return Object.assign(new Error(`expectedRevision ${expected} does not match current ${current}. Reload and retry.`), { code: 'REVISION_CONFLICT', currentRevision: current });
+}
+
+function flatten(obj, prefix = '', out = {}) {
+  if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+    for (const k of Object.keys(obj)) flatten(obj[k], prefix ? `${prefix}.${k}` : k, out);
+  } else {
+    out[prefix || '(root)'] = obj;
+  }
+  return out;
+}
+
+async function handleTimelineApi(req, res, p, u, id) {
+  if (p === `/api/projects/${id}/timeline` && req.method === 'GET') return json(res, await readTimeline(id));
+  if (p === `/api/projects/${id}/timeline` && req.method === 'POST') {
+    const body = await readBody(req);
+    const meta = await getProject(id);
+    if (body.expectedRevision && body.expectedRevision !== meta.revision) throw conflict(meta.revision, body.expectedRevision);
+    return json(res, await editTimeline(id, { edits: body.edits || [], order: body.order || null, note: body.note || 'workbench' }));
+  }
+  if (p === `/api/projects/${id}/proxy` && req.method === 'POST') {
+    const body = await readBody(req);
+    const meta = await getProject(id);
+    const times = (Array.isArray(body.times) ? body.times : [body.t]).map(Number).filter(t => Number.isFinite(t) && t >= 0).slice(0, 8);
+    if (!times.length) return json(res, { ok: false, code: 'TIMES_REQUIRED', message: 'times required' }, 400);
+    const size = previewSizeFor(meta.spec || {}, Math.min(480, Number(body.longEdge) || 320));
+    const started = Date.now();
+    const frames = await renderStills(id, times, { ...size, save: false });
+    return json(res, { ok: true, revision: meta.revision, width: size.width, height: size.height, ms: Date.now() - started, frames: frames.map(f => ({ t: f.t, data: f.data, mimeType: f.mimeType })) });
+  }
+  if (p === `/api/projects/${id}/versions` && req.method === 'GET') return json(res, await listVersions(id));
+  if (p === `/api/projects/${id}/restore` && req.method === 'POST') {
+    const body = await readBody(req);
+    const meta = await getProject(id);
+    if (body.expectedRevision && body.expectedRevision !== meta.revision) throw conflict(meta.revision, body.expectedRevision);
+    const r = await restoreVersion(id, body.revision, { note: 'workbench' });
+    return json(res, { ok: true, applied: true, ...r });
+  }
+  if (p === `/api/projects/${id}/compare` && req.method === 'GET') {
+    const a = String(u.searchParams.get('a') || ''), b = String(u.searchParams.get('b') || '');
+    const meta = await getProject(id);
+    const sa = await readVersion(id, a, { rel: 'spec.json', includeContent: true });
+    const sb = await readVersion(id, b, { rel: 'spec.json', includeContent: true });
+    const fa = flatten(JSON.parse(sa.content || '{}')), fb = flatten(JSON.parse(sb.content || '{}'));
+    const keys = [...new Set([...Object.keys(fa), ...Object.keys(fb)])].sort();
+    const changes = keys.filter(k => JSON.stringify(fa[k]) !== JSON.stringify(fb[k]))
+      .map(k => ({ path: k, from: fa[k] ?? null, to: fb[k] ?? null }));
+    const hasVideo = rev => fileExists(artifactPath(id, rev, 'out.mp4'));
+    return json(res, {
+      ok: true, projectId: id, current: meta.revision, a, b,
+      changes, changed: changes.length,
+      videos: {
+        a: (await hasVideo(a)) ? `renders/${a}/out.mp4` : null,
+        b: (await hasVideo(b)) ? `renders/${b}/out.mp4` : null
+      },
+      restorable: { a: sa.restorable, b: sb.restorable }
+    });
+  }
+  return json(res, { error: 'method not allowed', path: p }, 405);
 }
 
 async function readBody(req) {
@@ -132,6 +206,12 @@ export async function startWorkbench() {
         return json(res, { ok: true, plan, savedTo });
       }
 
+      const tl = p.match(/^\/api\/projects\/([^/]+)\/(timeline|proxy|versions|restore|compare)$/);
+      if (tl) {
+        try { return await handleTimelineApi(req, res, p, u, tl[1]); }
+        catch (e) { log('workbench', p, e.message); return failJson(res, e); }
+      }
+
       const m = p.match(/^\/api\/projects\/([^/]+)\/(spec|qa|approve|file|detail|methods\/apply|materials\/apply|plan|plan\/approve)$/);
       if (m) {
         const [, id, action] = m;
@@ -161,11 +241,15 @@ export async function startWorkbench() {
             return json(res, spec);
           }
           if (req.method === 'PUT') {
+            // Raw spec edit: same guard and revision bump as every other write.
             const body = await readBody(req);
             const meta = await getProject(id);
-            await saveSpec(id, body, 'Spec edited in workbench');
-            await writeJson(path.join(projectDir(id), 'project.json'), { ...meta, updatedAt: new Date().toISOString() });
-            return json(res, { ok: true });
+            if (!body.spec || typeof body.spec !== 'object') return json(res, { ok: false, code: 'SPEC_REQUIRED', message: 'body must be { expectedRevision, spec }' }, 400);
+            if (body.expectedRevision && body.expectedRevision !== meta.revision) return failJson(res, conflict(meta.revision, body.expectedRevision));
+            try { assertValidSpec(body.spec, 'workbench spec edit'); } catch (e) { return failJson(res, e); }
+            await saveSpec(id, body.spec, 'Spec edited in workbench');
+            const revision = await nextRevision(id, 'workbench spec edit');
+            return json(res, { ok: true, applied: true, revision });
           }
         }
         if (action === 'qa' && req.method === 'GET') return json(res, await readQa(id) || { status: 'no-qa' });

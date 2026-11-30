@@ -25,7 +25,7 @@ import {
   readBenchmarks, benchmarkDials,
   buildComparison, saveComparisonResult, loadComparisonResult, listComparisons
 } from './director.js';
-import { setPath, getPath, truncate, now, humanBytes, makeId } from './util.js';
+import { setPath, getPath, truncate, now, humanBytes, makeId, previewSizeFor as previewSize } from './util.js';
 import { listMethods, readMethod, recommendMethods, applyMethod } from './methods.js';
 import {
   listWorkflows, readWorkflow, createWorkflow, runWorkflow,
@@ -39,6 +39,7 @@ import { validateSpec, assertValidSpec } from './schema.js';
 import { listVersions, readVersion, restoreVersion, ensureCurrentSnapshot, captureSnapshot } from './versions.js';
 import { verifyRender, readVerify } from './verify.js';
 import { lintProject } from './lint.js';
+import { readTimeline, editTimeline } from './timeline.js';
 import { estimateBudget } from './budget.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -113,14 +114,6 @@ function imageBlocks(stills) {
   return (stills || []).slice(0, 4).map(s => ({ data: s.data, mimeType: s.mimeType }));
 }
 
-function previewSize(spec, longEdge = 960) {
-  const a = spec?.aspect || '16:9';
-  if (a === '9:16') return { width: Math.round(longEdge * 9 / 16), height: longEdge };
-  if (a === '1:1') return { width: longEdge, height: longEdge };
-  if (a === '4:3') return { width: longEdge, height: Math.round(longEdge * 3 / 4) };
-  return { width: longEdge, height: Math.round(longEdge * 9 / 16) };
-}
-
 function wrap(fn) {
   return async (args) => {
     try {
@@ -186,7 +179,7 @@ const STANDALONE_TOOLS = new Map([
 const WRITE_TOOLS = new Set([
   'project.create', 'project.fork',
   'plan.storyboard', 'plan.propose', 'plan.apply',
-  'spec.set',
+  'spec.set', 'spec.timeline',
   'scene.build', 'scene.patch',
   'render.start',
   'qa.report',
@@ -211,6 +204,7 @@ const REQUEST_ID_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
 
 function isWriteCall(name, args = {}) {
   if (WRITE_INNER_ACTIONS.has(name)) return WRITE_INNER_ACTIONS.get(name).has(args.action);
+  if (name === 'spec.timeline') return Array.isArray(args.edits) || Array.isArray(args.order);
   if (name === 'reference.extract') return !!args.apply;
   return WRITE_TOOLS.has(name);
 }
@@ -355,7 +349,7 @@ function registerDomainTools(srv, registry) {
     };
     const info = DOMAIN_INFO[domain] || '';
     const experimental = domain === 'pathtrace' ? ' Marked experimental: not part of the main chain.' : '';
-    const writeActions = actions.filter(a => isWriteCall(a.name, { action: a.action })).map(a => a.action);
+    const writeActions = actions.filter(a => isWriteCall(a.name, { action: a.action, edits: [], order: [] })).map(a => a.action);
     srv.registerTool(domain, {
       description: `${domain} — ${info} Actions: ${actionNames.join(' | ')}.${experimental} Pass action plus that action's own parameters.${writeActions.length ? ` Write actions (${writeActions.join(', ')}) create a new revision and return applied; pass expectedRevision/requestId for safe retries.` : ''}`,
       inputSchema: shape
@@ -596,6 +590,26 @@ export async function registerTools(server) {
     description: 'Create a deterministic storyboard scaffold from the brief: shots, timings, camera moves and three narration angles.',
     inputSchema: { projectId: z.string(), brief: z.string().optional(), variants: z.number().min(1).max(3).optional() }
   }, wrap(async ({ projectId, brief, variants = 3 }) => pack(withNext(projectId, { projectId, ...(await makeStoryboard(projectId, brief, variants)) }))));
+
+  defineTool('spec.timeline', {
+    description: 'Shot timeline (start/end/duration/text/camera per shot). Without edits or order it reads; with them it writes one revision. Ripple on duration, boundary move via endAt, reorder re-packs from t=0. Shares its code path with the workbench timeline.',
+    inputSchema: {
+      projectId: z.string(),
+      edits: z.array(z.object({
+        shotId: z.string(),
+        duration: z.number().optional(),
+        endAt: z.number().optional(),
+        text: z.string().optional(),
+        caption: z.string().optional(),
+        camera: z.string().optional()
+      })).optional(),
+      order: z.array(z.string()).optional(),
+      note: z.string().optional()
+    }
+  }, wrap(async ({ projectId, edits, order, note }) => {
+    if (!edits && !order) return pack(withNext(projectId, await readTimeline(projectId)));
+    return pack(withNext(projectId, await editTimeline(projectId, { edits: edits || [], order: order || null, note: note || '' })));
+  }));
 
   defineTool('spec.set', {
     description: 'Fine-grained edit of one spec field (e.g. shots.s03.caption, bpm, constraints.safeInset). Creates a new revision.',
@@ -1516,7 +1530,7 @@ export async function registerTools(server) {
     domains: [...domains].map(([domain, actions]) => ({
       tool: domain,
       actions: actions.map(a => a.action),
-      writeActions: actions.filter(a => isWriteCall(a.name, { action: a.action })).map(a => a.action)
+      writeActions: actions.filter(a => isWriteCall(a.name, { action: a.action, edits: [], order: [] })).map(a => a.action)
     })),
     standalone: [...STANDALONE_TOOLS.values()],
     legacy: [...registry.keys()],
