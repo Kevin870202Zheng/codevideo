@@ -45,6 +45,15 @@ export const specSchema = z.object({
     }).optional()
   }).passthrough()).optional(),
   shotOrder: z.array(z.string()).optional(),
+  captions: z.array(z.object({ t0: z.number(), t1: z.number(), text: z.string() }).passthrough()).optional(),
+  voice: z.object({
+    assetId: z.string().optional(),
+    storedPath: z.string(),
+    offsetSec: z.number().min(0).optional(),
+    gainDb: z.number().min(-30).max(12).optional(),
+    duckDb: z.number().min(0).max(24).optional(),
+    durationSec: z.number().optional()
+  }).passthrough().optional(),
   threeAngles: z.array(z.string()).optional(),
   sceneMode: z.enum(['template', 'custom', 'pathtrace']).optional(),
   renderer: z.enum(['canvas2d', 'webgl', 'webgpu-pathtrace', 'pathtrace']).optional(),

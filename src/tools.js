@@ -45,7 +45,8 @@ import { lintProject } from './lint.js';
 import { readTimeline, editTimeline } from './timeline.js';
 import { checkTextLayout } from './layout.js';
 import { addAnnotation, listAnnotations, resolveAnnotation } from './annotations.js';
-import { breakdownReference } from './video.js';
+import { breakdownReference, probeAudio } from './video.js';
+import { setCaptions } from './captions.js';
 import { estimateBudget } from './budget.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -185,7 +186,7 @@ const STANDALONE_TOOLS = new Map([
 const WRITE_TOOLS = new Set([
   'project.create', 'project.fork',
   'plan.storyboard', 'plan.propose', 'plan.apply',
-  'spec.set', 'spec.timeline', 'feedback.annotate', 'feedback.resolve',
+  'spec.set', 'spec.timeline', 'spec.captions', 'feedback.annotate', 'feedback.resolve',
   'scene.build', 'scene.patch',
   'render.start',
   'qa.report',
@@ -1527,7 +1528,10 @@ export async function registerTools(server) {
     description: 'Bind an asset to a project slot (environment = HDRI; character/reference = provenance). Restricted licences need rightsConfirmed:true.',
     inputSchema: {
       projectId: z.string(), assetId: z.string(),
-      target: z.enum(['environment', 'character', 'prop', 'reference', 'ground', 'sound', 'font', 'clip']),
+      target: z.enum(['environment', 'character', 'prop', 'reference', 'ground', 'sound', 'font', 'clip', 'voice']),
+      offsetSec: z.number().min(0).optional().describe('voice target: seconds from the start of the video'),
+      gainDb: z.number().min(-30).max(12).optional().describe('voice target: level change in dB'),
+      duckDb: z.number().min(0).max(24).optional().describe('voice target: how much the background music drops under the voice'),
       shotId: z.string().optional().describe('clip target: shot to show the footage under'),
       inSec: z.number().min(0).optional().describe('clip target: in-point in seconds'),
       family: z.string().optional().describe('font target: CSS family name'),
@@ -1543,9 +1547,9 @@ export async function registerTools(server) {
       loop: z.boolean().optional(),
       rightsConfirmed: z.boolean().optional()
     }
-  }, wrap(async ({ projectId, assetId, target, channel, height, anchor, x, y, z, rx, ry, rz, scale, poseTime, clip, timeScale, loop, rightsConfirmed, shotId, inSec, family }) => {
+  }, wrap(async ({ projectId, assetId, target, channel, height, anchor, x, y, z, rx, ry, rz, scale, poseTime, clip, timeScale, loop, rightsConfirmed, shotId, inSec, family, offsetSec, gainDb, duckDb }) => {
     const r = await bindAsset(projectId, assetId, target, {
-      rightsConfirmed, channel, height, anchor, x, y, z, rx, ry, rz, scale, poseTime, clip, timeScale, loop, shotId, inSec, family
+      rightsConfirmed, channel, height, anchor, x, y, z, rx, ry, rz, scale, poseTime, clip, timeScale, loop, shotId, inSec, family, offsetSec, gainDb, duckDb
     });
     return pack(withNext(projectId, r));
   }));
@@ -1554,6 +1558,17 @@ export async function registerTools(server) {
     description: 'Remove an unbound asset file and library record.',
     inputSchema: { id: z.string() }
   }, wrap(async ({ id }) => pack(await removeAsset(id))));
+
+  defineTool('spec.captions', {
+    description: 'Set caption cues with times (SRT text or explicit cues). Cues are drawn at the bottom of the frame while t is inside them; they are checked for overlap and against the video length. Creates a revision.',
+    inputSchema: {
+      projectId: z.string(),
+      srt: z.string().optional().describe('SRT text; takes precedence over cues'),
+      cues: z.array(z.object({ t0: z.number(), t1: z.number(), text: z.string() })).optional(),
+      clear: z.boolean().optional(),
+      note: z.string().optional()
+    }
+  }, wrap(async ({ projectId, srt, cues, clear, note }) => pack(withNext(projectId, await setCaptions(projectId, { srt: srt || null, cues: cues || null, clear: !!clear, note: note || '' })))));
 
   defineTool('asset.analyze', {
     description: 'Reference breakdown of a video asset: hard-cut detection (colour, not luma), proposed shot timing and sample frames. Read-only: writes analysis/<assetId>/ in the project and does not change spec.json.',

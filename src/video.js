@@ -152,3 +152,19 @@ export async function breakdownReference(projectId, asset, { threshold = 0.2, ta
   await writeProjectFile(projectId, `${dir}/breakdown.json`, JSON.stringify(result, null, 2));
   return result;
 }
+
+/** Duration and stream facts for an audio file (voice tracks). */
+export async function probeAudio(file) {
+  const ffprobe = findFfprobe();
+  if (!ffprobe) throw Object.assign(new Error('ffprobe not found; cannot read audio metadata'), { code: 'NO_FFPROBE' });
+  let info;
+  try {
+    const { stdout } = await run(ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { maxBuffer: 8 * 1024 * 1024 });
+    info = JSON.parse(stdout);
+  } catch (e) {
+    throw Object.assign(new Error('not a readable audio file: ' + (e.stderr || e.message).toString().slice(0, 200)), { code: 'BAD_AUDIO' });
+  }
+  const a = (info.streams || []).find(s => s.codec_type === 'audio');
+  if (!a) throw Object.assign(new Error('file has no audio stream'), { code: 'BAD_AUDIO' });
+  return { durationSec: Number(info.format?.duration || a.duration || 0) || null, codec: a.codec_name || null, sampleRate: Number(a.sample_rate) || null, channels: a.channels || null };
+}

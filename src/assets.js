@@ -15,7 +15,7 @@ import fsp from 'node:fs/promises';
 import { config, log } from './config.js';
 import { ensureDir, sha256, makeId, now, fileExists } from './util.js';
 import { getProject, saveSpec, nextRevision, appendDecision, writeProjectFile } from './store.js';
-import { probeVideo } from './video.js';
+import { probeVideo, probeAudio } from './video.js';
 
 const LIB = path.join(config.workspace, '_assetLibrary.json');
 const KINDS = ['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font', 'video'];
@@ -281,6 +281,28 @@ export async function bindAsset(projectId, assetId, target = 'reference', option
       source: asset.id
     };
   }
+  if (target === 'voice') {
+    if (asset.kind !== 'audio') throw Object.assign(new Error('voice binding requires an audio asset'), { code: 'BAD_BINDING' });
+    const src = asset.scope === 'project'
+      ? path.join(config.workspace, asset.projectId, asset.storedPath)
+      : path.join(config.workspace, asset.storedPath);
+    if (!(await fileExists(src))) throw Object.assign(new Error('Asset file missing: ' + asset.storedPath), { code: 'ASSET_FILE_MISSING' });
+    const info = await probeAudio(src);
+    const offsetSec = Number(options.offsetSec ?? 0);
+    const gainDb = Number(options.gainDb ?? 0);
+    const duckDb = Number(options.duckDb ?? 8);
+    if (!(offsetSec >= 0) || !(gainDb >= -30 && gainDb <= 12) || !(duckDb >= 0 && duckDb <= 24)) {
+      throw Object.assign(new Error('offsetSec >= 0, gainDb in -30..12, duckDb in 0..24'), { code: 'BAD_BINDING' });
+    }
+    const dur = Number(info.durationSec || 0);
+    if (!(dur > 0)) throw Object.assign(new Error('voice file has no duration'), { code: 'BAD_BINDING' });
+    if (offsetSec + dur > Number(spec.duration || 0) + 0.01) {
+      throw Object.assign(new Error(`voice runs to ${(offsetSec + dur).toFixed(2)}s, past the ${spec.duration}s video; trim the voice or lengthen the video`), { code: 'BAD_BINDING' });
+    }
+    sceneRel = path.posix.join('assets', 'audio', asset.id + (extOf(asset.filename) || '.wav'));
+    await writeProjectFile(projectId, sceneRel, await fsp.readFile(src));
+    spec.voice = { assetId: asset.id, storedPath: sceneRel, offsetSec, gainDb, duckDb, durationSec: dur };
+  }
   if (target === 'clip') {
     if (asset.kind !== 'video') throw Object.assign(new Error('clip binding requires a video asset'), { code: 'BAD_BINDING' });
     const shotId = String(options.shotId || '');
@@ -352,6 +374,8 @@ export async function bindAsset(projectId, assetId, target = 'reference', option
           ? 'glTF 已复制到 scene/assets；重新执行 scene.build(mode:"pathtrace") 后由 GLTFLoader + THREESync 逐帧蒙皮进入场景。'
         : target === 'font'
           ? `字体已复制到 ${sceneRel}（随工程归档）；重新执行 scene.build 后以 @font-face 嵌入场景，并在 __ready 之前完成加载。`
+        : target === 'voice'
+          ? `人声已复制到 ${sceneRel}：从 ${Number(options.offsetSec ?? 0)}s 开始，背景音乐在人声期间压低 ${Number(options.duckDb ?? 8)} dB。字幕用 spec(action:"captions") 写入。`
         : target === 'clip'
           ? `视频已复制到 ${sceneRel}；镜头 ${options.shotId} 的背景改为该片段（从 ${Number(options.inSec ?? 0)}s 起），渲染时自动抽帧。换素材或改入点后会重新抽帧。`
         : target === 'ground'

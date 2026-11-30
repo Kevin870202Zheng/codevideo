@@ -600,6 +600,20 @@ const execFileAsync = promisify(execFile);
  * EBU R128 loudness normalisation. Falls back to the raw WAV when ffmpeg's
  * loudnorm filter is unavailable, so a mastering failure never loses audio.
  */
+/**
+ * Lay a voice track over the background bed. The voice starts at offsetSec; the bed
+ * drops by duckDb for the whole video (a fixed duck, not a sidechain). The bed keeps
+ * the video length, the limiter guards against clipping when both are loud.
+ */
+async function mixVoice(ffmpeg, bedPath, voicePath, outPath, voice) {
+  const delay = Math.max(0, Math.round(Number(voice.offsetSec || 0) * 1000));
+  const gain = Number(voice.gainDb || 0);
+  const duck = Number(voice.duckDb ?? 8);
+  const graph = `[0:a]volume=${-duck}dB[bed];[1:a]adelay=${delay}|${delay},volume=${gain}dB[v];[bed][v]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[out]`;
+  await execFileAsync(ffmpeg, ['-y', '-v', 'error', '-i', bedPath, '-i', voicePath, '-filter_complex', graph, '-map', '[out]', '-ac', '2', '-ar', '44100', outPath], { maxBuffer: 16 * 1024 * 1024 });
+  return outPath;
+}
+
 async function masterAudio(ffmpeg, rawPath, outPath, opts = {}) {
   const I = Number(opts.target ?? -16), TP = Number(opts.tp ?? -1.5), LRA = Number(opts.lra ?? 11);
   const base = `loudnorm=I=${I}:TP=${TP}:LRA=${LRA}`;
@@ -622,6 +636,13 @@ async function masterAudio(ffmpeg, rawPath, outPath, opts = {}) {
         };
       }
     } catch { /* fall through to single-pass */ }
+
+    if (measured && !Number.isFinite(Number(measured.I))) {
+      // Silent bed: loudness is undefined, so there is nothing to normalise. Just convert.
+      await execFileAsync(ffmpeg, ['-y', '-v', 'error', '-i', rawPath, '-ar', '44100', '-ac', '2', outPath], { maxBuffer: 16 * 1024 * 1024 });
+      await fsp.unlink(rawPath).catch(() => {});
+      return outPath;
+    }
 
     const filter = measured && measured.I != null
       ? `${base}:linear=true:measured_I=${measured.I}:measured_TP=${measured.TP}:measured_LRA=${measured.LRA}:measured_thresh=${measured.thresh}:offset=${measured.offset}:print_format=summary`
@@ -684,7 +705,7 @@ export async function renderSegment(id, { range = null, profile = {}, onProgress
   const outPath = path.join(revDir, range ? `segment_${start}_${end}.mp4` : 'out.mp4');
 
   let audioPath = null;
-  if ((spec.audio?.type || 'bgm') !== 'none' && !range) {
+  if (((spec.audio?.type || 'bgm') !== 'none' || spec.voice) && !range) {
     let list = events, fx = {}, masterOpts = {};
     if (spec.score) {
       const compiled = compileScore(spec.score, duration, Number(spec.bpm || 100));
@@ -694,6 +715,9 @@ export async function renderSegment(id, { range = null, profile = {}, onProgress
     audioPath = path.join(revDir, 'audio.wav');
     await fsp.writeFile(rawPath, synthWav(list || [], duration, 44100, fx));
     audioPath = await masterAudio(exe, rawPath, audioPath, masterOpts);
+    if (spec.voice) {
+      audioPath = await mixVoice(exe, audioPath, path.join(meta.dir, ...String(spec.voice.storedPath).split('/')), path.join(revDir, 'audio.mix.wav'), spec.voice);
+    }
   }
 
   const ff = spawn(exe, ffmpegArgs({
