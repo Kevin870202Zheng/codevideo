@@ -15,6 +15,7 @@
     "check:archive": "node scripts/archive-check.mjs",
     "check:layout": "node scripts/layout-check.mjs",
     "check:video": "node scripts/video-check.mjs",
+    "check:footage": "node scripts/footage-check.mjs",
     "styles:check": "node scripts/check-styles.mjs"
   },
   "engines": {

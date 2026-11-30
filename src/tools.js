@@ -1507,7 +1507,10 @@ export async function registerTools(server) {
     description: 'Bind an asset to a project slot (environment = HDRI; character/reference = provenance). Restricted licences need rightsConfirmed:true.',
     inputSchema: {
       projectId: z.string(), assetId: z.string(),
-      target: z.enum(['environment', 'character', 'prop', 'reference', 'ground', 'sound', 'font']),
+      target: z.enum(['environment', 'character', 'prop', 'reference', 'ground', 'sound', 'font', 'clip']),
+      shotId: z.string().optional().describe('clip target: shot to show the footage under'),
+      inSec: z.number().min(0).optional().describe('clip target: in-point in seconds'),
+      family: z.string().optional().describe('font target: CSS family name'),
       channel: z.enum(['albedo', 'roughness', 'normal']).optional().describe('ground slot channel'),
       height: z.number().optional().describe('character target height in metres'),
       anchor: z.string().optional().describe('prop bone anchor, e.g. RightHand'),
@@ -1520,9 +1523,9 @@ export async function registerTools(server) {
       loop: z.boolean().optional(),
       rightsConfirmed: z.boolean().optional()
     }
-  }, wrap(async ({ projectId, assetId, target, channel, height, anchor, x, y, z, rx, ry, rz, scale, poseTime, clip, timeScale, loop, rightsConfirmed }) => {
+  }, wrap(async ({ projectId, assetId, target, channel, height, anchor, x, y, z, rx, ry, rz, scale, poseTime, clip, timeScale, loop, rightsConfirmed, shotId, inSec, family }) => {
     const r = await bindAsset(projectId, assetId, target, {
-      rightsConfirmed, channel, height, anchor, x, y, z, rx, ry, rz, scale, poseTime, clip, timeScale, loop
+      rightsConfirmed, channel, height, anchor, x, y, z, rx, ry, rz, scale, poseTime, clip, timeScale, loop, shotId, inSec, family
     });
     return pack(withNext(projectId, r));
   }));

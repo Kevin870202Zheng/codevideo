@@ -19,7 +19,7 @@ function orderedIds(spec) {
 }
 
 // Same default split as compiler.js, so the timeline shows what the render uses.
-function materialize(spec) {
+export function materialize(spec) {
   const ids = orderedIds(spec);
   const duration = Number(spec.duration || 15);
   const n = Math.max(1, ids.length);

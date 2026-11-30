@@ -11,6 +11,7 @@ import { getProject, writeProjectFile, artifactPath } from './store.js';
 import { compileScore } from './score.js';
 import { isPathtrace, pathtraceConfig, pathtraceFingerprint } from './pathtrace.js';
 import { verifyRender } from './verify.js';
+import { clipKeys, prepareClips } from './clips.js';
 
 let browser = null;
 let chromeBrowser = null;
@@ -258,6 +259,29 @@ async function installLook(page, cfg) {
   }, cfg);
 }
 
+/** Show the footage frame for time t as the template background (no-op without clips). */
+async function applyClipFrame(page, clips, t, state) {
+  if (!clips) return;
+  const file = clips.frameAt(t);
+  if (file === state.file) return;
+  state.file = file;
+  if (!file) { await page.evaluate(() => { window.__clipImg = null; }); return; }
+  const src = 'data:image/png;base64,' + (await fsp.readFile(file)).toString('base64');
+  await page.evaluate(async data => {
+    const im = new Image();
+    im.src = data;
+    await im.decode();
+    window.__clipImg = im;
+  }, src);
+}
+
+async function canvasSize(page) {
+  return page.evaluate(() => {
+    const c = document.querySelector('canvas');
+    return c ? { w: c.width, h: c.height } : { w: 1920, h: 1080 };
+  });
+}
+
 // Video frames are captured losslessly: a JPEG intermediate costs about 1.8 dB on
 // detailed content before the H.264 encode even starts. Stills stay JPEG (previews).
 export async function captureFrame(page, t, opts = {}, { format = 'jpeg' } = {}) {
@@ -287,7 +311,8 @@ function specMethodFingerprint(spec = {}) {
     storyArc: spec.storyArc || null,
     methods: spec.methods || null,
     materials: spec.materials || null,
-    facts: spec.facts || null
+    facts: spec.facts || null,
+    clips: clipKeys(spec)
   });
 }
 
@@ -305,6 +330,9 @@ export async function renderStills(id, times, { width = 1280, height = 720, save
   const meta = await getProject(id);
   const look = meta.spec?.look || null;
   const { page, dir } = await openScene(id, { width, height, look });
+  const size = await canvasSize(page);
+  const clips = await prepareClips(id, meta.spec || {}, { width: size.w, height: size.h });
+  const clipState = { file: undefined };
   const fp = await sceneFingerprint(dir, specMethodFingerprint(meta.spec || {}) + '|stills');
   const extra = pathtraceExtra(meta.spec || {}, 'stills');
   const samples = isPathtrace(meta.spec || {}) ? pathtraceConfig(meta.spec).previewSamples : 0;
@@ -316,6 +344,7 @@ export async function renderStills(id, times, { width = 1280, height = 720, save
       let buf;
       if (await fileExists(cache)) buf = await fsp.readFile(cache);
       else {
+        await applyClipFrame(page, clips, Number(t), clipState);
         buf = await captureFrame(page, t, samples ? { samples } : {});
         await ensureDir(path.dirname(cache));
         await fsp.writeFile(cache, buf);
@@ -641,6 +670,9 @@ export async function renderSegment(id, { range = null, profile = {}, onProgress
   const scaleFactor = highQuality ? 2 : 1;
   const motionBlur = profile.motionBlur ?? look?.motionBlur ?? false;
   const { page, dir } = await openScene(id, { width, height, scaleFactor, look });
+  const size = await canvasSize(page);
+  const clips = await prepareClips(id, spec, { width: size.w, height: size.h });
+  const clipState = { file: undefined };
   const fp = await sceneFingerprint(dir, specMethodFingerprint(spec) + `|video|${highQuality}`);
   const extra = pathtraceExtra(spec, 'video');
   const samples = isPathtrace(spec) ? pathtraceConfig(spec).samples : 0;
@@ -684,6 +716,7 @@ export async function renderSegment(id, { range = null, profile = {}, onProgress
       let buf;
       if (await fileExists(cache)) buf = await fsp.readFile(cache);
       else {
+        await applyClipFrame(page, clips, t, clipState);
         buf = await captureFrame(page, t, samples ? { samples } : {}, { format: 'png' });
         await ensureDir(path.dirname(cache));
         await fsp.writeFile(cache, buf);

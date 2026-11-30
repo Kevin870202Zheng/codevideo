@@ -281,6 +281,25 @@ export async function bindAsset(projectId, assetId, target = 'reference', option
       source: asset.id
     };
   }
+  if (target === 'clip') {
+    if (asset.kind !== 'video') throw Object.assign(new Error('clip binding requires a video asset'), { code: 'BAD_BINDING' });
+    const shotId = String(options.shotId || '');
+    const known = new Set([...(spec.shotOrder || []), ...Object.keys(spec.shots || {})]);
+    if (!shotId || !known.has(shotId)) throw Object.assign(new Error(`shotId "${shotId}" is not a shot in this project`), { code: 'BAD_BINDING' });
+    if (spec.sceneMode === 'custom') throw Object.assign(new Error('footage shows only in template scenes; custom scenes draw their own background'), { code: 'BAD_BINDING' });
+    const duration = Number(asset.media?.durationSec || 0);
+    if (!(duration > 0)) throw Object.assign(new Error('video has no duration metadata; re-add it'), { code: 'BAD_BINDING' });
+    const inSec = Number(options.inSec ?? 0);
+    if (!(inSec >= 0 && inSec < duration)) throw Object.assign(new Error(`inSec must be within 0..${duration.toFixed(2)}s`), { code: 'BAD_BINDING' });
+    const src = asset.scope === 'project'
+      ? path.join(config.workspace, asset.projectId, asset.storedPath)
+      : path.join(config.workspace, asset.storedPath);
+    if (!(await fileExists(src))) throw Object.assign(new Error('Asset file missing: ' + asset.storedPath), { code: 'ASSET_FILE_MISSING' });
+    sceneRel = path.posix.join('assets', 'video', asset.id + extOf(asset.filename));
+    await writeProjectFile(projectId, sceneRel, await fsp.readFile(src));
+    spec.shots = spec.shots || {};
+    spec.shots[shotId] = { ...(spec.shots[shotId] || {}), clip: { assetId: asset.id, storedPath: sceneRel, inSec, sha256: asset.sha256, durationSec: duration } };
+  }
   if (target === 'font') {
     if (asset.kind !== 'font') throw Object.assign(new Error('font binding requires a font asset'), { code: 'BAD_BINDING' });
     const src = asset.scope === 'project'
@@ -333,6 +352,8 @@ export async function bindAsset(projectId, assetId, target = 'reference', option
           ? 'glTF 已复制到 scene/assets；重新执行 scene.build(mode:"pathtrace") 后由 GLTFLoader + THREESync 逐帧蒙皮进入场景。'
         : target === 'font'
           ? `字体已复制到 ${sceneRel}（随工程归档）；重新执行 scene.build 后以 @font-face 嵌入场景，并在 __ready 之前完成加载。`
+        : target === 'clip'
+          ? `视频已复制到 ${sceneRel}；镜头 ${options.shotId} 的背景改为该片段（从 ${Number(options.inSec ?? 0)}s 起），渲染时自动抽帧。换素材或改入点后会重新抽帧。`
         : target === 'ground'
           ? '贴图已复制到 scene/assets；重新执行 scene.build(mode:"pathtrace") 后作为沥青 map/roughnessMap/normalMap 生效。'
           : '绑定已写入 spec.assets（仅记录溯源与导演参考）。',
