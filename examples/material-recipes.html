@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Material Recipes — OpenPBR M1 Demo</title>
+<style>
+html,body{margin:0;padding:0;background:#080a0f;overflow:hidden}
+canvas{display:block}
+.lbl{position:absolute;color:#dfe8f6;font:13px/1.4 -apple-system,"PingFang SC",sans-serif;letter-spacing:.5px;text-shadow:0 2px 8px #000;pointer-events:none}
+.lbl b{display:block;font-size:15px;color:#fff}
+.l1{left:12%;top:16%}.l2{left:45%;top:16%}.l3{left:72%;top:74%}
+</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<div class="lbl l1"><b>skin-sss</b>SSS + dual-lobe specular + pores</div>
+<div class="lbl l2"><b>cloth-sheen</b>Charlie sheen + weave</div>
+<div class="lbl l3"><b>wet-asphalt-lagarde</b>coat water film + puddles</div>
+<script>
+"use strict";
+var DUR = 6, FPS = 30;
+var cv = document.getElementById("c"), gl = cv.getContext("webgl", { antialias: false, preserveDrawingBuffer: true });
+if (!gl) { document.body.innerHTML = '<div style="color:#fff;padding:20px">WebGL unavailable</div>'; }
+
+var VS = 'attribute vec2 a;void main(){gl_Position=vec4(a,0.0,1.0);}';
+var FS = [
+  'precision highp float;',
+  'uniform vec2 u_res; uniform float u_time;',
+  'float hash21(vec2 p){vec3 p3=fract(vec3(p.xyx)*0.1031);p3+=dot(p3,p3.yzx+33.33);return fract((p3.x+p3.y)*p3.z);}',
+  'float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(hash21(i),hash21(i+vec2(1,0)),f.x),mix(hash21(i+vec2(0,1)),hash21(i+vec2(1,1)),f.x),f.y);}',
+  'float fbm(vec2 p){float v=0.0,a=0.5;for(int i=0;i<4;i++){v+=a*noise(p);p*=2.03;a*=0.5;}return v;}',
+  'vec2 opU(vec2 a,vec2 b){return a.x<b.x?a:b;}',
+  'float sdSphere(vec3 p,float r){return length(p)-r;}',
+  'float wrapDiffuse(float NoL,float w){return clamp((NoL+w)/pow(1.0+w,2.0),0.0,1.0);}',
+  'float ggx(float NoH,float a){float a2=a*a;float d=NoH*NoH*(a2-1.0)+1.0;return a2/(3.14159*d*d+0.0001);}',
+  'float charlie(float NoH,float a){float s=sqrt(max(0.0,1.0-NoH*NoH));return pow(s,1.0/max(a,0.01));}',
+  'float neubelt(float NoL,float NoV){return 0.25/(NoL+NoV-NoL*NoV+0.001);}',
+  'vec2 mapScene(vec3 p){',
+  ' vec2 r=vec2(1e5,0.0);',
+  ' r=opU(r,vec2(p.y,3.0));',
+  ' r=opU(r,vec2(sdSphere(p-vec3(-1.35,0.92,0.0),0.72),1.0));',
+  ' r=opU(r,vec2(sdSphere(p-vec3(0.0,0.92,0.0),0.72),2.0));',
+  ' return r;',
+  '}',
+  'vec3 sky(vec3 rd){',
+  ' float h=clamp(rd.y*0.5+0.5,0.0,1.0);vec3 c=mix(vec3(0.012,0.018,0.03),vec3(0.05,0.08,0.14),h);',
+  ' c+=vec3(0.8,0.06,0.12)*exp(-abs(rd.x+0.9)*5.0)*0.22;',
+  ' c+=vec3(0.05,0.35,1.0)*exp(-abs(rd.x-0.8)*5.0)*0.20;',
+  ' return c;',
+  '}',
+  'vec3 shadeSkin(vec3 n,vec3 v,vec3 l,vec3 p){',
+  ' vec3 base=vec3(0.72,0.48,0.38);',
+  ' float pore=fbm(p.xy*46.0+p.z*9.0);base*=0.90+0.20*pore;',
+  ' float NoL=dot(n,l),NoV=max(dot(n,v),0.0),NoH=max(dot(n,normalize(l+v)),0.0);',
+  ' vec3 diff=base*wrapDiffuse(NoL,0.32);',
+  ' float spec=0.5*ggx(NoH,0.19)+0.5*ggx(NoH,0.42);',
+  ' float rim=pow(clamp(1.0-NoV,0.0,1.0),3.0);',
+  ' return diff+vec3(1.0,0.93,0.86)*spec*0.085+vec3(1.0,0.35,0.22)*rim*0.26;',
+  '}',
+  'vec3 shadeCloth(vec3 n,vec3 v,vec3 l,vec3 p){',
+  ' vec3 base=vec3(0.07,0.16,0.28);',
+  ' float weave=fbm(p.xz*140.0+vec2(p.y*55.0));base*=0.72+0.55*weave;',
+  ' float NoL=max(dot(n,l),0.0),NoV=max(dot(n,v),0.0),NoH=max(dot(n,normalize(l+v)),0.0);',
+  ' vec3 diff=base*(0.38+0.62*NoL);',
+  ' float sh=charlie(NoH,0.5)*neubelt(NoL,NoV)*0.62;',
+  ' return diff+vec3(0.55,0.72,0.95)*sh;',
+  '}',
+  'vec3 shadeGround(vec3 p,vec3 n,vec3 rd){',
+  ' float w=fbm(p.xz*0.55);',
+  ' float pm=smoothstep(0.52,0.72,fbm(p.xz*0.25+fbm(p.xz*0.1)*2.0));',
+  ' vec3 dry=vec3(0.022,0.028,0.040)*(1.0-0.55*w);',
+  ' vec3 rr=reflect(rd,vec3(0.0,1.0,0.0));vec3 refl=sky(rr);',
+  ' float ripple=sin(length(fract(p.xz*6.0)-0.5)*30.0-u_time*8.0)*0.5+0.5;',
+  ' refl*=0.80+0.30*ripple*pm;',
+  ' return mix(dry,refl,0.42+0.58*pm);',
+  '}',
+  'vec3 render(vec2 uv){',
+  ' vec3 ro=vec3(0.0,1.55,-4.6+0.15*sin(u_time*0.2));vec3 ta=vec3(0.0,0.85,0.0);',
+  ' vec3 fw=normalize(ta-ro),rt=normalize(cross(vec3(0,1,0),fw)),up=cross(fw,rt);',
+  ' vec2 q=uv*2.0-1.0;q.x*=u_res.x/u_res.y;',
+  ' vec3 rd=normalize(fw+rt*q.x*0.58+up*q.y*0.58);',
+  ' float t=0.0,m=0.0;',
+  ' for(int i=0;i<80;i++){vec3 p=ro+rd*t;vec2 h=mapScene(p);if(h.x<0.002){m=h.y;break;}t+=h.x*0.85;if(t>30.0)break;}',
+  ' vec3 col;',
+  ' if(m<0.5){col=sky(rd);}',
+  ' else {vec3 p=ro+rd*t;vec3 n=normalize(vec3(mapScene(p+vec3(0.002,0,0)).x-mapScene(p-vec3(0.002,0,0)).x,mapScene(p+vec3(0,0.002,0)).x-mapScene(p-vec3(0,0.002,0)).x,mapScene(p+vec3(0,0,0.002)).x-mapScene(p-vec3(0,0,0.002)).x));',
+  '  vec3 l=normalize(vec3(-0.45,0.85,-0.5)),v=-rd;',
+  '  if(m<1.5)col=shadeSkin(n,v,l,p);else if(m<2.5)col=shadeCloth(n,v,l,p);else col=shadeGround(p,n,rd);',
+  '  float fog=smoothstep(9.0,26.0,t)*0.5;col=mix(col,sky(rd),fog);}',
+  ' return col;',
+  '}',
+  'void main(){',
+  ' vec2 uv=gl_FragCoord.xy/u_res.xy;vec3 c=render(uv);',
+  ' c=c/(c+vec3(1.05));c=pow(c,vec3(0.48));',
+  ' c=(c-0.5)*1.12+0.5;',
+  ' c+=(hash21(gl_FragCoord.xy+u_time)-0.5)*0.018;',
+  ' gl_FragColor=vec4(c,1.0);',
+  '}'
+].join('\n');
+
+function compile(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s;}
+const prog=gl.createProgram();gl.attachShader(prog,compile(gl.VERTEX_SHADER,VS));gl.attachShader(prog,compile(gl.FRAGMENT_SHADER,FS));gl.linkProgram(prog);
+if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(prog));gl.useProgram(prog);
+const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]),gl.STATIC_DRAW);
+const loc=gl.getAttribLocation(prog,'a');gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+const uRes=gl.getUniformLocation(prog,'u_res'),uTime=gl.getUniformLocation(prog,'u_time');
+window.renderAt=function(t){
+  t=Math.max(0,Math.min(DUR,t));
+  // @shot:s01 @el:scene:begin
+  gl.viewport(0,0,cv.width,cv.height);gl.uniform2f(uRes,cv.width,cv.height);gl.uniform1f(uTime,t);gl.drawArrays(gl.TRIANGLES,0,6);
+  // @shot:s01 @el:scene:end
+};
+window.__sceneMeta={title:'Material Recipes M1',duration:DUR,fps:FPS,renderer:'webgl',materials:['skin-sss','cloth-sheen','wet-asphalt-lagarde']};
+window.__ready=true;
+</script>
+</body>
+</html>
