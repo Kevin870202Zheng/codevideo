@@ -15,9 +15,10 @@ import fsp from 'node:fs/promises';
 import { config, log } from './config.js';
 import { ensureDir, sha256, makeId, now, fileExists } from './util.js';
 import { getProject, saveSpec, nextRevision, appendDecision, writeProjectFile } from './store.js';
+import { probeVideo } from './video.js';
 
 const LIB = path.join(config.workspace, '_assetLibrary.json');
-const KINDS = ['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font'];
+const KINDS = ['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font', 'video'];
 const EXT = {
   image: ['.png', '.jpg', '.jpeg', '.webp', '.gif'],
   hdri: ['.hdr'],
@@ -25,7 +26,8 @@ const EXT = {
   model: ['.glb', '.gltf'],
   audio: ['.wav', '.mp3', '.ogg'],
   document: ['.txt', '.md', '.json', '.pdf'],
-  font: ['.ttf', '.otf', '.woff', '.woff2']
+  font: ['.ttf', '.otf', '.woff', '.woff2'],
+  video: ['.mp4', '.mov', '.webm']
 };
 const MAX_BYTES = 64 * 1024 * 1024;
 // Licences that permit redistribution/derivative use in a rendered video.
@@ -111,6 +113,12 @@ export async function addAsset(input = {}) {
     await ensureDir(path.dirname(p));
     await fsp.writeFile(p, buf);
   }
+  let media = null;
+  if (kind === 'video') {
+    const abs = scope === 'project' ? path.join(config.workspace, input.projectId, rel) : path.join(config.workspace, rel);
+    try { media = await probeVideo(abs); }
+    catch (e) { await fsp.rm(abs, { force: true }); throw e; }
+  }
   const r = rights(input.license);
   const asset = {
     id, kind, scope, name: String(input.name || filename).slice(0, 200),
@@ -121,7 +129,7 @@ export async function addAsset(input = {}) {
     author: String(input.author || 'unknown').slice(0, 200),
     notes: String(input.notes || '').slice(0, 1000),
     bytes: buf.length, sha256: sha256(buf), addedAt: now(),
-    usageRights: r, bound: null
+    usageRights: r, bound: null, ...(media ? { media } : {})
   };
   if (input.projectId) asset.projectId = input.projectId;
   const lib = await readLib();

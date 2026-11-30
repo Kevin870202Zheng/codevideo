@@ -44,6 +44,7 @@ import { verifyRender, readVerify } from './verify.js';
 import { lintProject } from './lint.js';
 import { readTimeline, editTimeline } from './timeline.js';
 import { checkTextLayout } from './layout.js';
+import { breakdownReference } from './video.js';
 import { estimateBudget } from './budget.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -1471,7 +1472,7 @@ export async function registerTools(server) {
     description: 'Register an agent-supplied reference/production asset (image, HDRI, texture, model, audio, document) with source/license/author provenance. Accepts base64 bytes or an http(s) URL. No model is called.',
     inputSchema: {
       projectId: z.string().optional(),
-      kind: z.enum(['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font']),
+      kind: z.enum(['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font', 'video']),
       name: z.string().optional(),
       filename: z.string().optional(),
       source: z.string().optional().describe('URL or attribution string; recorded verbatim in the manifest.'),
@@ -1531,11 +1532,25 @@ export async function registerTools(server) {
     inputSchema: { id: z.string() }
   }, wrap(async ({ id }) => pack(await removeAsset(id))));
 
+  defineTool('asset.analyze', {
+    description: 'Reference breakdown of a video asset: hard-cut detection (colour, not luma), proposed shot timing and sample frames. Read-only: writes analysis/<assetId>/ in the project and does not change spec.json.',
+    inputSchema: {
+      assetId: z.string(), projectId: z.string(),
+      threshold: z.number().min(0.02).max(1).optional(),
+      targetDuration: z.number().min(2).max(120).optional()
+    }
+  }, wrap(async ({ assetId, projectId, threshold, targetDuration }) => {
+    const asset = await readAsset(assetId);
+    if (asset.kind !== 'video') throw Object.assign(new Error('asset.analyze needs a video asset'), { code: 'BAD_KIND' });
+    const r = await breakdownReference(projectId, asset, { threshold: threshold ?? 0.2, targetDuration: targetDuration ?? null });
+    return pack(withNext(projectId, { ok: true, ...r }));
+  }));
+
   defineTool('asset.import', {
     description: 'Batch-register assets. Each item is independent: returns per-item ok/code, duplicates by SHA-256 are reused, one bad item does not stop the batch (max 50).',
     inputSchema: {
       items: z.array(z.object({
-        kind: z.enum(['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font']),
+        kind: z.enum(['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font', 'video']),
         projectId: z.string().optional(), scope: z.enum(['project', 'workspace']).optional(),
         name: z.string().optional(), filename: z.string().optional(),
         filePath: z.string().optional(), dataBase64: z.string().optional(), url: z.string().optional(),
