@@ -4,7 +4,7 @@
 
 > 本产品**不生成视频**，也不内置任何模型。它把智能体写出的场景代码逐帧渲染成 MP4，并让智能体能"看见"自己的输出、自动检查、局部重渲。
 
-研究文档：[代码生成视频-调研综述.md](./代码生成视频-调研综述.md) · [MVP产品规划.md](./MVP产品规划.md) · [技术路径可行性研究-创意方法层.md](./技术路径可行性研究-创意方法层.md) · [场景测试-雨夜十字路口.md](./场景测试-雨夜十字路口.md)（写实人物提示词压力测试与问题清单）· [技术调研-照片级写实路径.md](./技术调研-照片级写实路径.md)（从程序化几何到照片级写实的技术路线调研）· [场景测试-路径追踪M2.md](./场景测试-路径追踪M2.md)（WebGPU/OIDN 后端验收与问题清单）· [场景测试-雨夜路口M3.md](./场景测试-雨夜路口M3.md)（雨夜场景路径追踪重建与材质边界）· [场景测试-雨夜撑伞女人-原创致敬.md](./场景测试-雨夜撑伞女人-原创致敬.md)（受限许可参考素材的处理与原创致敬工作流）· [场景测试-CC0在线资产接入.md](./场景测试-CC0在线资产接入.md)（智能体自主寻找 CC0 资产并接入渲染的链路）· [场景测试-glTF人物通道.md](./场景测试-glTF人物通道.md)（外部 3D 人物经 GLTFLoader 进入路径追踪场景）· [场景测试-方案B动态场景.md](./场景测试-方案B动态场景.md)（Three.js 全场景同步、骨骼动画与手持道具）。
+研究文档：[代码生成视频-调研综述.md](./代码生成视频-调研综述.md) · [MVP产品规划.md](./MVP产品规划.md) · [技术路径可行性研究-创意方法层.md](./技术路径可行性研究-创意方法层.md) · [场景测试-雨夜十字路口.md](./场景测试-雨夜十字路口.md)（写实人物提示词压力测试与问题清单）· [技术调研-照片级写实路径.md](./技术调研-照片级写实路径.md)（从程序化几何到照片级写实的技术路线调研）· [场景测试-路径追踪M2.md](./场景测试-路径追踪M2.md)（WebGPU/OIDN 后端验收与问题清单）· [场景测试-雨夜路口M3.md](./场景测试-雨夜路口M3.md)（雨夜场景路径追踪重建与材质边界）· [场景测试-雨夜撑伞女人-原创致敬.md](./场景测试-雨夜撑伞女人-原创致敬.md)（受限许可参考素材的处理与原创致敬工作流）· [场景测试-CC0在线资产接入.md](./场景测试-CC0在线资产接入.md)（智能体自主寻找 CC0 资产并接入渲染的链路）· [场景测试-glTF人物通道.md](./场景测试-glTF人物通道.md)（外部 3D 人物经 GLTFLoader 进入路径追踪场景）· [场景测试-方案B动态场景.md](./场景测试-方案B动态场景.md)（Three.js 全场景同步、骨骼动画与手持道具）· [版本-v0.5-收敛.md](./版本-v0.5-收敛.md)（域工具、写入守卫与主链/实验分界）。
 
 ## 快速开始
 
@@ -66,22 +66,53 @@ npm run smoke
 
 ## 工具一览
 
-| 阶段 | 工具 |
+公开 MCP 面是 **23 个域工具**，每个工具用 `action` 选择动作（`npm run tools` 可打印完整清单并校验 25 个上限）。运行 `npm run tools` 的实时输出是权威来源；下表只列动作名。
+
+| 域 | 动作（标 * 为写入：产生新 revision） |
 |---|---|
-| 项目 | `project.create` / `project.get` / `project.fork` |
-| 风格 | `style.list` / `style.read` / `style.recommend` |
-| 规划 | `plan.storyboard` / `plan.propose` / `plan.apply` / `plan.status`（brief → 三结构 → 方法序列 → 时间线 → 检查项 → 人工批准）/ `spec.set` / `reference.extract` |
-| 方法层 | `method.list` / `method.read` / `method.apply`（15 个可复用创意方法：含 `cinematic-no-text`；输入/步骤/输出/检查/预算/溯源） |
-| 材质层 | `material.list` / `material.read` / `material.recommend` / `material.apply`（OpenPBR 皮肤/织物/湿沥青配方，写入 `spec.materials`） |
-| 工作流层 | `workflow.list` / `workflow.create` / `workflow.run` / `workflow.status` / `workflow.resume` / `workflow.publish`（3 个内置模板，异步 job 持久化，人工闸门） |
-| 美术 | `look.presets` / `look.set`（声明式调色、光晕、镜头运动）/ `brand.memory`（品牌记忆） |
-| 音乐 | `score.set` / `score.preview`（和弦 DSL + `ambient` 环境声部 rain/traffic/wind + 混音 + 母带）/ `samples.list`（CC0 音效库） |
-| 场景 | `scene.build`（template/custom）/ `scene.validate` / `scene.patch` |
-| 预览 | `preview.stills`（直接返回图像块） |
-| 渲染 | `render.estimate` / `render.start`（异步 Job，支持 quality:"high" + motionBlur）/ `render.status` |
-| 验收 | `qa.report` / `qa.matrix`（可重复测试矩阵：机器项 + 人工未验证项）/ `qa.beauty` / `qa.diff` / `spec.validate` / `budget.estimate` |
-| 导演审阅 | `director.evidence` / `director.review` / `director.verdict`（独立 critic，证据包 + MIT rubric）/ `director.taste`（品味档案 + 品牌绑定）/ `director.fixplan` / `director.scope_diff`（最多 3 张修复卡 + 范围像素证明）/ `director.compare` / `director.benchmarks` |
-| 交付 | `deliver.export`（需人工 token）/ `deliver.manifest` / `feedback.note` |
+| `project` | create* / get / fork* |
+| `style` | list / read / recommend |
+| `plan` | storyboard* / propose* / status / apply* |
+| `spec` | set* / validate |
+| `budget` | estimate |
+| `scene` | build* / validate / patch* |
+| `preview` | stills |
+| `render` | estimate / start* / status |
+| `qa` | report* / diff / beauty / matrix |
+| `deliver` | export*（需人工 token）/ manifest |
+| `feedback` | note* |
+| `look` | presets / set* |
+| `score` | set* / preview |
+| `brand` | save* / load / list / apply* |
+| `taste` | save* / load / list / bind* |
+| `reference` | extract（`apply:true` 时写入） |
+| `samples` | list |
+| `director` | evidence* / review / verdict* / fixplan* / scope_diff / benchmarks / compare* / compare_save* |
+| `method` | list / read / recommend / apply* |
+| `workflow` | list / create* / run* / status / resume* / publish* |
+| `material` | list / read / recommend / apply* |
+| `pathtrace` | info / configure*（experimental 后端） |
+| `asset` | add* / list / read / bind* / remove* |
+
+调用示例：
+
+```json
+{ "tool": "scene", "arguments": { "action": "build", "projectId": "p_...", "mode": "template" } }
+```
+
+**旧的点号名仍然可用**，不会被 tools/list 广告：`scene.build` 会被别名桥接到 `scene` 的 `build` 动作；`brand.memory`、`director.taste` 分别桥接到 `brand`、`taste`。新代码与新文档只用域工具名。
+
+### 写入守卫（v0.5）
+
+所有写入动作都支持两个可选参数，行为与 OpenMotion 的写入门禁对齐：
+
+| 参数 | 行为 |
+|---|---|
+| `expectedRevision` | 与项目当前 revision 不符时返回 `REVISION_CONFLICT`，不写入，并返回 `currentRevision` |
+| `requestId` | 幂等键（`[A-Za-z0-9_.:-]{1,80}`）。同一项目内重复使用会返回缓存结果，带 `replayed:true, applied:false`，不会产生第二个 revision |
+
+- 成功写入返回 `applied:true`；参数校验失败、revision 冲突返回 `applied:false`；处理中途失败返回 `applied:"unknown"`（可能已部分写入，需重新 `project.get` 确认）。
+- 幂等缓存存放在项目目录 `history/requests/<requestId>.json`，不缓存帧预览图。
 
 MCP Resources：`video://styles`、`video://styles/{id}`、`video://projects/{id}/spec`、`video://projects/{id}/qa`、`video://director/rubric`、`video://director/ai-tells`、`video://director/benchmarks`。
 MCP Prompts：`brief-to-spec`、`review-qa`。
@@ -89,28 +120,28 @@ MCP Prompts：`brief-to-spec`、`review-qa`。
 ## 推荐调用顺序
 
 ```
-project.create
-  → style.recommend → style.read
-  → plan.storyboard                 （人工确认分镜与三种讲法）
-  → reference.extract(url, apply:true)（可选：抓品牌官网配色/字体）
-  → look.set / score.set            （声明式美术与配乐，独立于场景代码）
-  → score.preview                   （先听配乐）
-  → scene.build(mode:"template"|"custom")
-  → preview.stills                  （看图）
-  → render.estimate                 （人工确认耗时）
-  → render.start → render.status
-  → qa.report → qa.beauty              （机器验收，先排除“坏了”）
-  → director.evidence → director.review（独立导演在全新上下文判“好不好”）
-  → director.verdict                  （结构化评审；人类仍拥有最终裁决）
-  → director.taste → director.fixplan （品味约束 + 最多 3 张修复卡）
-  → spec.set / scene.patch / look.set / score.set（精修，只重渲受影响镜头）
-  → director.scope_diff               （证明修复范围外像素未变）
-  → director.compare                  （两个 revision 并排 head-to-head，只有 winner 进入下一轮）
-  → qa.diff                         （证明改动是局部的）
-  → 工作台点击批准 → deliver.export(approvalToken)
+project(action:"create")
+  → style(action:"recommend") → style(action:"read")
+  → plan(action:"storyboard")       （人工确认分镜与三种讲法）
+  → reference(action:"extract", apply:true)（可选：抓品牌官网配色/字体）
+  → look(action:"set") / score(action:"set")（声明式美术与配乐，独立于场景代码）
+  → score(action:"preview")         （先听配乐）
+  → scene(action:"build", mode:"template"|"custom")
+  → preview(action:"stills")        （看图）
+  → render(action:"estimate")       （人工确认耗时）
+  → render(action:"start") → render(action:"status")
+  → qa(action:"report") → qa(action:"beauty")（机器验收，先排除“坏了”）
+  → director(action:"evidence") → director(action:"review")（独立导演在全新上下文判“好不好”）
+  → director(action:"verdict")      （结构化评审；人类仍拥有最终裁决）
+  → taste(action:"load") → director(action:"fixplan")（品味约束 + 最多 3 张修复卡）
+  → spec(action:"set") / scene(action:"patch") / look(action:"set") / score(action:"set")（精修，只重渲受影响镜头）
+  → director(action:"scope_diff")   （证明修复范围外像素未变）
+  → director(action:"compare")      （两个 revision 并排 head-to-head，只有 winner 进入下一轮）
+  → qa(action:"diff")               （证明改动是局部的）
+  → 工作台点击批准 → deliver(action:"export", approvalToken)
 ```
 
-`deliver.export` **必须**带人工在工作台批准的 `approvalToken`，机器不能自行交付。
+`deliver` 的 `export` 动作**必须**带人工在工作台批准的 `approvalToken`，机器不能自行交付。
 
 ## 场景代码契约
 
@@ -196,6 +227,15 @@ Rubric 来自三份 MIT 项目，已 vendored 到 `vendor/director-skills/` 并�
 `src/pathtrace.js` 接入 MuTracer 0.4.0：`pathtrace.info` 检查运行时，`pathtrace.configure` 设置 `spec.pathtrace`（samples / previewSamples / bounces / seed / denoiser / backend），`scene.build(mode:"pathtrace")` 生成 WebGPU/WebGL2 路径追踪场景。每帧调用 `converge({samples, sampleSequenceOffset})` 确定性收敛；帧缓存按 spp/seed/denoiser/材质版本分区。`budget.estimate` 标记为离线渲染并给出小时级估算。WebGPU 上用 OIDN 去噪；无 WebGPU 时降级 WebGL 2 + JNLM。路径追踪场景使用系统 Chrome（channel `chrome`）渲染 —— Playwright 自带 headless shell 无法合成 WebGPU/WebGL 画布，截图会挂起。验收项目 `p_mx2yl07bfdfa70/r005`：WebGPU + OIDN，三次同帧像素哈希一致，QA pass 100，导演 `ship=true`（后端验收通过，非照片级成片）。
 
 `spec.pathtrace.scene = "rainy-night"` 可切换到 M3 雨夜路口场景：湿沥青水洼、霓虹区域光、行人/出租车/雨幕、薄透镜 DOF，全部程序化。验收项目 `p_mx30ftz8a359a9/r005`：QA pass 100、确定性 true，导演 `one-more-pass` —— 材质项从 P0 降为 P1，剩余 P1 是程序化人物尚未达到照片级。
+
+### 主链与实验后端（v0.5）
+
+v0.5 起明确区分两条渲染路线：
+
+- **主链**：`scene(action:"build", mode:"template"|"custom")` → Chromium 逐帧 `renderAt(t)` → FFmpeg。默认路径，`scene` 的默认 `mode` 就是 `template`。
+- **实验后端**：`pathtrace` 域（MuTracer）、`scene.build(mode:"pathtrace")`、glTF 人物通道与方案 B 的 `THREESync` 动态场景。它们不进入默认路径，工具描述里标 `[experimental]`，接口可能随版本变化；使用时需要系统 Chrome 与 WebGPU/WebGL2。
+
+实验后端不参与主链回归：`npm run smoke` 只跑 template + custom 主链，不依赖 MuTracer。
 
 `"rainy-night-woman"` 是原创雨夜撑伞女人近景，验收项目同为 `p_mx30ftz8a359a9`：受限许可的 iStock 参考图只注册为溯源素材、未绑定渲染；后续通过 `asset.add/bind` 接入 Poly Haven 的 CC0 夜间街道 HDRI 与沥青三张 PBR 贴图，终版 `r017` QA pass 100、确定性 true，导演 `one-more-pass`（P1：人物几何与伞柄连接）。
 

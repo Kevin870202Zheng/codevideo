@@ -55,6 +55,13 @@ const NEXT = {
   delivered: ['project.fork', 'feedback.note', 'brand.memory', 'samples.list', 'workflow.publish']
 };
 
+let toolCatalogCache = null;
+
+// Machine-readable catalog for scripts/tool-inventory.mjs and docs.
+export function toolCatalog() {
+  return toolCatalogCache;
+}
+
 const LOOK_PRESETS = {
   cinematic: { grade: { highlights: '#FFE1AE', shadows: '#0B1C33', intensity: 0.16, blackLift: 0.018 }, bloom: 0.18, halation: 0.22, chromatic: 0.28, dof: 0.22, grain: 0.05, vignette: 0.34, camera: { zoom: 0.012, panX: 0.004, panY: 0.003, roll: 0.0015 } },
   clean: { grade: { highlights: '#FFFFFF', shadows: '#101820', intensity: 0.06, blackLift: 0.01 }, bloom: 0.05, halation: 0.04, chromatic: 0.08, dof: 0.05, grain: 0.018, vignette: 0.14, camera: { zoom: 0.004 } },
@@ -132,6 +139,310 @@ function wrap(fn) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// v0.5 domain catalog
+//
+// 64 fine-grained handlers stay in the registry; the MCP surface exposes one
+// tool per domain with an `action` argument (23 tools). Legacy dotted names are
+// still callable through an alias bridge installed on the server, so existing
+// agents, docs and workflow definitions keep working.
+// ---------------------------------------------------------------------------
+
+const DOMAIN_INFO = {
+  project: 'Create, inspect or fork a project workspace.',
+  style: 'Search and read the 341-style library; deterministic recommendations.',
+  plan: 'Turn a brief into a storyboard or a full creative plan; apply an approved plan.',
+  spec: 'Read and edit spec.json fields; validate the spec schema.',
+  budget: 'Estimate frames, render time and offline path-trace cost.',
+  scene: 'Build, validate or patch the deterministic scene program (HTML + renderAt).',
+  preview: 'Render still frames so the agent can look at its own output.',
+  render: 'Estimate, start and poll local render jobs.',
+  qa: 'Machine QA, revision diffs, heuristic beauty checks and the test matrix.',
+  deliver: 'Export final artifacts (needs human approval) and read the provenance manifest.',
+  feedback: 'Record human taste feedback into the project decision log.',
+  look: 'List or set the declarative look layer (grade, bloom, halation, grain, camera).',
+  score: 'Set the declarative score or synthesise a WAV preview.',
+  brand: 'Save, load, list or apply a brand kit (look + score).',
+  taste: 'Save, load, list or bind the owner taste profile.',
+  reference: 'Extract palette and fonts from a reference website.',
+  samples: 'List the CC0 one-shot sample library.',
+  director: 'Evidence, independent director review, verdicts, fix plans, comparisons and benchmark dials.',
+  method: 'List, read, recommend or bind reusable creative methods.',
+  workflow: 'Create, run, poll, resume or publish reusable workflows.',
+  material: 'List, read, recommend or bind OpenPBR material recipes.',
+  pathtrace: '[experimental] Inspect or configure the MuTracer path-tracing backend.',
+  asset: 'Register, bind or remove agent-supplied assets with licence provenance. glTF/3D use is experimental.'
+};
+
+// Tools whose action argument lives inside the legacy handler itself.
+const STANDALONE_TOOLS = new Map([
+  ['brand.memory', 'brand'],
+  ['director.taste', 'taste']
+]);
+
+const WRITE_TOOLS = new Set([
+  'project.create', 'project.fork',
+  'plan.storyboard', 'plan.propose', 'plan.apply',
+  'spec.set',
+  'scene.build', 'scene.patch',
+  'render.start',
+  'qa.report',
+  'deliver.export',
+  'feedback.note',
+  'look.set', 'score.set',
+  'director.evidence', 'director.verdict', 'director.fixplan', 'director.compare', 'director.compare_save',
+  'method.apply',
+  'workflow.create', 'workflow.run', 'workflow.resume', 'workflow.publish',
+  'material.apply',
+  'pathtrace.configure',
+  'asset.add', 'asset.bind', 'asset.remove'
+]);
+
+const WRITE_INNER_ACTIONS = new Map([
+  ['brand.memory', new Set(['save', 'apply'])],
+  ['director.taste', new Set(['save', 'bind'])]
+]);
+
+const REQUEST_ID_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
+
+function isWriteCall(name, args = {}) {
+  if (WRITE_INNER_ACTIONS.has(name)) return WRITE_INNER_ACTIONS.get(name).has(args.action);
+  if (name === 'reference.extract') return !!args.apply;
+  return WRITE_TOOLS.has(name);
+}
+
+function toolError(code, message, extra = {}) {
+  return {
+    isError: true,
+    content: [{
+      type: 'text',
+      text: JSON.stringify({ ok: false, code, message, ...extra }, null, 2)
+    }]
+  };
+}
+
+function annotateResult(result, fields) {
+  if (!result || !Array.isArray(result.content) || !result.content.length) return result;
+  const first = result.content[0];
+  if (!first || first.type !== 'text') return result;
+  try {
+    const obj = JSON.parse(first.text);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return result;
+    return {
+      ...result,
+      content: [{ ...first, text: JSON.stringify({ ...obj, ...fields }, null, 2) }, ...result.content.slice(1)]
+    };
+  } catch {
+    return result;
+  }
+}
+
+function resultJson(result) {
+  try {
+    const first = result?.content?.find(c => c.type === 'text');
+    return first ? JSON.parse(first.text) : null;
+  } catch {
+    return null;
+  }
+}
+
+function mergedInputSchema(entries) {
+  const fields = new Map();
+  for (const entry of entries) {
+    for (const [key, value] of Object.entries(entry.def?.inputSchema || {})) {
+      if (!fields.has(key)) fields.set(key, []);
+      fields.get(key).push(value);
+    }
+  }
+  const shape = {};
+  for (const [key, list] of fields) {
+    shape[key] = mergedField(list);
+  }
+  return shape;
+}
+
+function mergedField(list) {
+  const types = [...new Set(list.map(s => s?._def?.typeName))];
+  if (types.length === 1) {
+    switch (types[0]) {
+      case 'ZodString': return z.string().optional();
+      case 'ZodNumber': return z.number().optional();
+      case 'ZodBoolean': return z.boolean().optional();
+      case 'ZodEnum': return z.enum([...new Set(list.flatMap(s => s._def.values))]).optional();
+      case 'ZodArray': return z.array(z.any()).optional();
+      case 'ZodAny': return z.any().optional();
+      default: break;
+    }
+  }
+  // Objects, unions, defaults and mixed types are re-validated per action.
+  return z.any().optional();
+}
+
+function buildDomainCatalog(registry) {
+  const domains = new Map();
+  for (const [name] of registry) {
+    if (STANDALONE_TOOLS.has(name)) continue;
+    const dot = name.indexOf('.');
+    if (dot < 1) continue;
+    const domain = name.slice(0, dot);
+    const action = name.slice(dot + 1);
+    if (!domains.has(domain)) domains.set(domain, []);
+    domains.get(domain).push({ action, name, entry: registry.get(name) });
+  }
+  for (const list of domains.values()) list.sort((a, b) => a.action.localeCompare(b.action));
+  return domains;
+}
+
+async function guardAndReplay(projectId, name, args, write) {
+  if (!write || !projectId) return { blocked: false };
+  const rid = args.requestId;
+  if (rid && !REQUEST_ID_RE.test(rid)) {
+    return { blocked: true, result: toolError('INVALID_REQUEST_ID', 'requestId must match [A-Za-z0-9_.:-]{1,80}.', { applied: false }) };
+  }
+  if (args.expectedRevision && name !== 'project.fork') {
+    let current;
+    try { current = (await getProject(projectId)).revision; }
+    catch { return { blocked: true, result: toolError('PROJECT_NOT_FOUND', `No project ${projectId}.`, { applied: false }) }; }
+    if (args.expectedRevision !== current) {
+      return {
+        blocked: true,
+        result: toolError('REVISION_CONFLICT', `expectedRevision ${args.expectedRevision} does not match current ${current}. Read project.get, then retry.`, {
+          applied: false, expectedRevision: args.expectedRevision, currentRevision: current
+        })
+      };
+    }
+  }
+  if (rid) {
+    const cached = await readProjectFile(projectId, `history/requests/${rid}.json`).catch(() => null);
+    if (cached) {
+      try {
+        const obj = JSON.parse(cached);
+        return { blocked: true, result: pack({ ...obj, applied: false, replayed: true, requestId: rid }) };
+      } catch {
+        return { blocked: true, result: toolError('REQUEST_CACHE_CORRUPT', `Cached result for requestId ${rid} is unreadable.`, { applied: false }) };
+      }
+    }
+  }
+  return { blocked: false };
+}
+
+async function rememberRequest(projectId, requestId, name, result) {
+  if (!projectId || !requestId) return;
+  const obj = resultJson(result);
+  if (!obj || !obj.ok && obj.ok !== undefined) return;
+  // Frame previews are large data URLs; the replayed result only needs state.
+  delete obj.preview;
+  try {
+    await writeProjectFile(projectId, `history/requests/${requestId}.json`, JSON.stringify(obj, null, 2));
+  } catch (e) {
+    log('request cache skipped:', e.message);
+  }
+}
+
+function registerDomainTools(srv, registry) {
+  const domains = buildDomainCatalog(registry);
+  for (const [domain, actions] of [...domains].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const actionNames = actions.map(a => a.action);
+    const shape = {
+      action: z.enum(actionNames).describe(`One of: ${actionNames.join(', ')}`),
+      expectedRevision: z.string().optional().describe('Optional guard: fail with REVISION_CONFLICT unless the project is still at this revision.'),
+      requestId: z.string().optional().describe('Optional idempotency key: replaying the same requestId returns the stored result instead of writing again.'),
+      ...mergedInputSchema(actions.map(a => a.entry))
+    };
+    const info = DOMAIN_INFO[domain] || '';
+    const experimental = domain === 'pathtrace' ? ' Marked experimental: not part of the main chain.' : '';
+    const writeActions = actions.filter(a => isWriteCall(a.name, { action: a.action })).map(a => a.action);
+    srv.registerTool(domain, {
+      description: `${domain} — ${info} Actions: ${actionNames.join(' | ')}.${experimental} Pass action plus that action's own parameters.${writeActions.length ? ` Write actions (${writeActions.join(', ')}) create a new revision and return applied; pass expectedRevision/requestId for safe retries.` : ''}`,
+      inputSchema: shape
+    }, wrap(async (args = {}) => {
+      const { action, expectedRevision, requestId, ...rest } = args;
+      const entry = registry.get(`${domain}.${action}`);
+      if (!entry) {
+        return toolError('UNKNOWN_ACTION', `Unknown action "${action}" for tool "${domain}".`, { applied: false, actions: actionNames });
+      }
+      let parsed;
+      try {
+        parsed = z.object(entry.def?.inputSchema || {}).parse(rest);
+      } catch (e) {
+        return toolError('INVALID_ARGS', e.message, {
+          applied: false,
+          action,
+          issues: (e.issues || []).map(i => ({ path: i.path.join('.'), message: i.message }))
+        });
+      }
+      const write = isWriteCall(entry.name, { ...parsed, action });
+      const guard = await guardAndReplay(parsed.projectId, entry.name, { expectedRevision, requestId }, write);
+      if (guard.blocked) return guard.result;
+      const result = await entry.handler(parsed);
+      if (!write) return result;
+      if (result?.isError) {
+        return annotateResult(result, { applied: 'unknown', action });
+      }
+      if (requestId && parsed.projectId) {
+        await rememberRequest(parsed.projectId, requestId, entry.name, result);
+      }
+      return annotateResult(result, { applied: true, action });
+    }));
+  }
+
+  // Standalone tools keep their own inner action enum (brand, taste).
+  for (const [legacy, name] of STANDALONE_TOOLS) {
+    const entry = registry.get(legacy);
+    if (!entry) continue;
+    const actions = entry.def?.inputSchema?.action?._def?.values || [];
+    srv.registerTool(name, {
+      description: `${name} — ${DOMAIN_INFO[name] || ''} Actions: ${actions.join(' | ')}. Pass action plus that action's own parameters.`,
+      inputSchema: entry.def.inputSchema
+    }, wrap(async (args = {}) => {
+      const { action, expectedRevision, requestId, ...rest } = args;
+      const parsed = { ...rest, action };
+      const write = isWriteCall(legacy, parsed);
+      const guard = await guardAndReplay(parsed.projectId, legacy, { expectedRevision, requestId }, write);
+      if (guard.blocked) return guard.result;
+      const result = await entry.handler(parsed);
+      if (!write) return result;
+      if (result?.isError) return annotateResult(result, { applied: 'unknown', action });
+      if (requestId && parsed.projectId) await rememberRequest(parsed.projectId, requestId, legacy, result);
+      return annotateResult(result, { applied: true, action });
+    }));
+  }
+  return domains;
+}
+
+// The legacy dotted names stay callable but are not advertised. The bridge
+// rewrites tools/call requests that use an old name onto its domain tool.
+function installLegacyAliasBridge(srv, domains) {
+  const handlers = srv?.server?._requestHandlers;
+  if (!handlers || typeof handlers.get !== 'function' || typeof handlers.set !== 'function') return false;
+  const original = handlers.get('tools/call');
+  if (typeof original !== 'function') return false;
+  handlers.set('tools/call', (request, extra) => {
+    const name = request?.params?.name;
+    if (typeof name !== 'string') return original(request, extra);
+    const domainName = domains.has(name) ? name : null;
+    if (domainName) return original(request, extra);
+    const standalone = STANDALONE_TOOLS.get(name);
+    if (standalone) {
+      return original({ ...request, params: { ...request.params, name: standalone } }, extra);
+    }
+    const dot = name.indexOf('.');
+    if (dot > 0) {
+      const domain = name.slice(0, dot);
+      const action = name.slice(dot + 1);
+      const actions = domains.get(domain);
+      if (actions?.some(a => a.action === action)) {
+        return original({
+          ...request,
+          params: { ...request.params, name: domain, arguments: { ...(request.params.arguments || {}), action } }
+        }, extra);
+      }
+    }
+    return original(request, extra);
+  });
+  return true;
+}
+
 function withNext(id, extra = {}) {
   return { ...extra, nextTools: NEXT[extra.stage] || [] };
 }
@@ -200,8 +511,14 @@ async function makeStoryboard(id, brief, variants = 3) {
 
 export async function registerTools(server) {
   const srv = server instanceof McpServer ? server : new McpServer({ name: 'codevideo', version: '0.1.0' });
+  // v0.5: handlers are collected first, then exposed as domain tools (project, scene, render ...).
+  // Each action is still reachable by its legacy dotted name through the alias bridge.
+  const registry = new Map();
+  const defineTool = (name, def, handler) => {
+    registry.set(name, { name, def, handler });
+  };
 
-  srv.registerTool('project.create', {
+  defineTool('project.create', {
     description: 'Create a new code-video project workspace with an initial spec. No model is called.',
     inputSchema: {
       title: z.string().describe('Video title'),
@@ -220,7 +537,7 @@ export async function registerTools(server) {
     return pack(withNext(r.projectId, { ...r, stage: 'brief' }));
   }));
 
-  srv.registerTool('project.get', {
+  defineTool('project.get', {
     description: 'Get a compact project state snapshot: stage, revision, spec summary, artifacts, QA summary.',
     inputSchema: { projectId: z.string(), include: z.array(z.enum(['spec', 'qa', 'history', 'artifacts'])).optional() }
   }, wrap(async ({ projectId, include = [] }) => {
@@ -240,7 +557,7 @@ export async function registerTools(server) {
     return pack(out);
   }));
 
-  srv.registerTool('project.fork', {
+  defineTool('project.fork', {
     description: 'Fork a project into an A/B variant, copying spec, scene and decisions.',
     inputSchema: { projectId: z.string(), name: z.string().optional() }
   }, wrap(async ({ projectId, name }) => {
@@ -253,7 +570,7 @@ export async function registerTools(server) {
     return pack(withNext(id, { projectId: id, forkedFrom: projectId, stage: 'brief' }));
   }));
 
-  srv.registerTool('style.list', {
+  defineTool('style.list', {
     description: 'Search the 341-style library. Returns compact metadata and thumbnail availability.',
     inputSchema: {
       category: z.string().optional(), series: z.string().optional(), keyword: z.string().optional(),
@@ -261,22 +578,22 @@ export async function registerTools(server) {
     }
   }, wrap(async (a) => pack(await styleList(a))));
 
-  srv.registerTool('style.read', {
+  defineTool('style.read', {
     description: 'Read one style: prompt template, palette hints, still image path, license and upstream.',
     inputSchema: { styleId: z.string() }
   }, wrap(async ({ styleId }) => pack(await styleRead(styleId))));
 
-  srv.registerTool('style.recommend', {
+  defineTool('style.recommend', {
     description: 'Retrieval-based style recommendation from the brief. No model; scores tags/descriptions/fit.',
     inputSchema: { brief: z.string(), aspect: z.string().optional(), topK: z.number().min(1).max(20).optional() }
   }, wrap(async (a) => pack(await styleRecommend(a))));
 
-  srv.registerTool('plan.storyboard', {
+  defineTool('plan.storyboard', {
     description: 'Create a deterministic storyboard scaffold from the brief: shots, timings, camera moves and three narration angles.',
     inputSchema: { projectId: z.string(), brief: z.string().optional(), variants: z.number().min(1).max(3).optional() }
   }, wrap(async ({ projectId, brief, variants = 3 }) => pack(withNext(projectId, { projectId, ...(await makeStoryboard(projectId, brief, variants)) }))));
 
-  srv.registerTool('spec.set', {
+  defineTool('spec.set', {
     description: 'Fine-grained edit of one spec field (e.g. shots.s03.caption, bpm, constraints.safeInset). Creates a new revision.',
     inputSchema: { projectId: z.string(), path: z.string(), value: z.any() }
   }, wrap(async ({ projectId, path: p, value }) => {
@@ -294,7 +611,7 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, revision: rev, path: p, before, after: value, stage: meta.stage, preview }), preview);
   }));
 
-  srv.registerTool('spec.validate', {
+  defineTool('spec.validate', {
     description: 'Validate spec.json against the declared schema. Advisory warnings do not block.',
     inputSchema: { projectId: z.string() }
   }, wrap(async ({ projectId }) => {
@@ -302,7 +619,7 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, ...validateSpec(spec) }));
   }));
 
-  srv.registerTool('budget.estimate', {
+  defineTool('budget.estimate', {
     description: 'Estimate render time, frames and method/effect overhead for a spec and optional profile.',
     inputSchema: {
       projectId: z.string(),
@@ -315,7 +632,7 @@ export async function registerTools(server) {
     return pack({ projectId, ...estimateBudget(spec, profile) });
   }));
 
-  srv.registerTool('scene.build', {
+  defineTool('scene.build', {
     description: 'Build the scene program. mode=template compiles spec into deterministic code; mode=custom accepts agent-written HTML and validates it.',
     inputSchema: {
       projectId: z.string(),
@@ -369,12 +686,12 @@ export async function registerTools(server) {
     }), imageBlocks(stills));
   }));
 
-  srv.registerTool('scene.validate', {
+  defineTool('scene.validate', {
     description: 'Static + runtime validation: forbidden non-deterministic APIs, renderAt contract, semantic anchors, double-render hash check.',
     inputSchema: { projectId: z.string() }
   }, wrap(async ({ projectId }) => pack(await validateScene(projectId))));
 
-  srv.registerTool('scene.patch', {
+  defineTool('scene.patch', {
     description: 'Fine-grained scene edit by semantic anchor (shotId/elementId) or literal match. Creates a new revision and returns preview frames.',
     inputSchema: {
       projectId: z.string(),
@@ -400,7 +717,7 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, revision: rev, file: patched.rel, validation, stage: validation.ok ? 'previewed' : 'built' }), preview);
   }));
 
-  srv.registerTool('preview.stills', {
+  defineTool('preview.stills', {
     description: 'Render specific times to JPEG frames. Returns image blocks so the agent can actually see its own output.',
     inputSchema: { projectId: z.string(), times: z.array(z.number()).optional(), contactSheet: z.boolean().optional() }
   }, wrap(async ({ projectId, times }) => {
@@ -412,7 +729,7 @@ export async function registerTools(server) {
     return pack({ projectId, revision: meta.revision, contactSheet: contact, frames: stills.map(({ t, path, sha256: h }) => ({ t, path, sha256: h })) }, imageBlocks(stills));
   }));
 
-  srv.registerTool('render.estimate', {
+  defineTool('render.estimate', {
     description: 'Estimate render time for the current spec/profile before spending time on a full render.',
     inputSchema: { projectId: z.string(), profile: z.object({ fps: z.number().optional(), resolution: z.enum(['720p', '1080p', '4K']).optional() }).optional() }
   }, wrap(async ({ projectId, profile = {} }) => {
@@ -422,7 +739,7 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, ...est, stage: 'estimated' }));
   }));
 
-  srv.registerTool('render.start', {
+  defineTool('render.start', {
     description: 'Start an async local render job. Prefer low-res/short preview first; full render is frame-by-frame Chromium + FFmpeg.',
     inputSchema: {
       projectId: z.string(),
@@ -445,7 +762,7 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, revision: rev, jobId, status: 'queued', stage: 'rendering', nextTools: ['render.status'] }));
   }));
 
-  srv.registerTool('render.status', {
+  defineTool('render.status', {
     description: 'Poll an async render job. Returns progress, ETA and final artifact paths when done.',
     inputSchema: { jobId: z.string() }
   }, wrap(async ({ jobId }) => {
@@ -458,7 +775,7 @@ export async function registerTools(server) {
     return pack(withNext(j.projectId, { ...j, stage: j.status === 'done' ? 'qa' : 'rendering' }));
   }));
 
-  srv.registerTool('qa.report', {
+  defineTool('qa.report', {
     description: 'Machine QA: black/frozen frames, safe zone, loudness, determinism, contact sheet and explicit notVerified list.',
     inputSchema: { projectId: z.string(), revision: z.string().optional(), jobId: z.string().optional(), fast: z.boolean().optional() }
   }, wrap(async ({ projectId, revision, jobId, fast = false }) => {
@@ -474,12 +791,12 @@ export async function registerTools(server) {
     return pack({ projectId, ...report, nextTools: report.status === 'pass' ? ['deliver.export'] : ['preview.stills', 'scene.patch', 'spec.set'] });
   }));
 
-  srv.registerTool('qa.diff', {
+  defineTool('qa.diff', {
     description: 'Compare two revisions frame-by-frame; shows which shots actually changed.',
     inputSchema: { projectId: z.string(), a: z.string(), b: z.string() }
   }, wrap(async (a) => pack(await qaDiff(a.projectId, a.a, a.b))));
 
-  srv.registerTool('deliver.export', {
+  defineTool('deliver.export', {
     description: 'Export final artifacts. Requires a human approvalToken issued by the web workbench.',
     inputSchema: {
       projectId: z.string(), revision: z.string().optional(),
@@ -515,12 +832,12 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, revision: rev, artifacts, manifest: path.join(outDir, 'manifest.json'), stage: 'delivered' }));
   }));
 
-  srv.registerTool('deliver.manifest', {
+  defineTool('deliver.manifest', {
     description: 'Licensing/provenance manifest for a revision: styles, licenses, upstream, fonts, generation method.',
     inputSchema: { projectId: z.string(), revision: z.string().optional() }
   }, wrap(async ({ projectId, revision }) => pack(await buildManifest(projectId, revision, []))));
 
-  srv.registerTool('feedback.note', {
+  defineTool('feedback.note', {
     description: 'Record human taste feedback into history/decisions.md for future iterations.',
     inputSchema: { projectId: z.string(), revision: z.string().optional(), note: z.string(), author: z.string().optional() }
   }, wrap(async ({ projectId, revision, note, author = 'human' }) => {
@@ -542,12 +859,12 @@ export async function registerTools(server) {
     return { revision, stage: meta.stage, preview };
   }
 
-  srv.registerTool('look.presets', {
+  defineTool('look.presets', {
     description: 'List built-in cinematic look presets (grade, bloom, halation, camera, grain).',
     inputSchema: {}
   }, wrap(async () => pack({ ok: true, presets: LOOK_PRESETS })));
 
-  srv.registerTool('look.set', {
+  defineTool('look.set', {
     description: 'Set the declarative look layer. Applied to every frame at render time; no scene rewrite needed. Creates a revision.',
     inputSchema: {
       projectId: z.string(),
@@ -564,7 +881,7 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, ...r, path: p, look: chosen }), r.preview);
   }));
 
-  srv.registerTool('score.set', {
+  defineTool('score.set', {
     description: 'Set the declarative musical score. Sections map to shots; align snaps cuts to the BPM grid. Creates a revision.',
     inputSchema: {
       projectId: z.string(),
@@ -580,7 +897,7 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, ...r, path: p, score: chosen }), r.preview);
   }));
 
-  srv.registerTool('score.preview', {
+  defineTool('score.preview', {
     description: 'Compile and synthesise the score to a WAV for listening before a full render. No video render.',
     inputSchema: { projectId: z.string(), revision: z.string().optional() }
   }, wrap(async ({ projectId, revision }) => {
@@ -594,7 +911,7 @@ export async function registerTools(server) {
     return pack({ projectId, revision: rev, path: out, events: compiled.count, sections: compiled.sections, fx: compiled.fx, master: compiled.master, sampleEvents: compiled.events.slice(0, 6), note: 'Raw preview; full render applies two-pass loudnorm mastering.' });
   }));
 
-  srv.registerTool('qa.beauty', {
+  defineTool('qa.beauty', {
     description: 'Heuristic visual-taste check: luminance, contrast, saturation, frame variety and cut/beat alignment. Rules, not a model.',
     inputSchema: { projectId: z.string(), revision: z.string().optional() }
   }, wrap(async ({ projectId, revision }) => {
@@ -609,7 +926,7 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, revision: rev, ...report, savedTo: path.relative(meta.dir, artifactPath(projectId, rev, 'qa.json')) }));
   }));
 
-  srv.registerTool('qa.matrix', {
+  defineTool('qa.matrix', {
     description: 'Build a repeatable test matrix from measured QA plus explicitly unverified manual checks.',
     inputSchema: { projectId: z.string(), revision: z.string().optional() }
   }, wrap(async ({ projectId, revision }) => {
@@ -617,7 +934,7 @@ export async function registerTools(server) {
     return pack(withNext(projectId, r));
   }));
 
-  srv.registerTool('brand.memory', {
+  defineTool('brand.memory', {
     description: 'Save / load / list / apply a brand’s approved look + score across future videos.',
     inputSchema: {
       action: z.enum(['save', 'load', 'list', 'apply']),
@@ -642,10 +959,10 @@ export async function registerTools(server) {
     const { spec, brand } = await applyBrand(projectId, name || key, meta.spec || {});
     await saveSpec(projectId, spec, `brand.memory apply ${brand.name}`);
     const revision = await nextRevision(projectId, `brand.memory apply ${brand.name}`);
-    return pack(withNext(projectId, { ok: true, action, projectId, revision, brand: { key: brand.key, name: brand.name }, applied: { look: !!brand.look, score: !!brand.score } }));
+    return pack(withNext(projectId, { ok: true, action, projectId, revision, brand: { key: brand.key, name: brand.name }, appliedLayers: { look: !!brand.look, score: !!brand.score } }));
   }));
 
-  srv.registerTool('reference.extract', {
+  defineTool('reference.extract', {
     description: 'Extract palette / fonts / theme colour from a brand website and turn them into look + score direction.',
     inputSchema: {
       url: z.string(),
@@ -668,7 +985,7 @@ export async function registerTools(server) {
     return pack({ ok: true, reference: ref, direction, applied: false });
   }));
 
-  srv.registerTool('samples.list', {
+  defineTool('samples.list', {
     description: 'List the CC0 one-shot sample library (generated in code, no third-party audio).',
     inputSchema: { ensure: z.boolean().default(false) }
   }, wrap(async ({ ensure }) => {
@@ -681,7 +998,7 @@ export async function registerTools(server) {
     return pack(lib);
   }));
 
-  srv.registerTool('director.evidence', {
+  defineTool('director.evidence', {
     description: 'Build the critic evidence package for a revision: hook sheet, beat sheet, phone sheet, transition strips, waveform, measured QA and brief.',
     inputSchema: { projectId: z.string(), revision: z.string().optional() }
   }, wrap(async ({ projectId, revision }) => {
@@ -697,7 +1014,7 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, revision: r.revision, dir: r.dir, files, evidence: r.evidence }), images);
   }));
 
-  srv.registerTool('director.review', {
+  defineTool('director.review', {
     description: 'Get the independent-director critic brief, vendored MIT rubric and a blank verdict template. The connected agent fills it in fresh context, then calls director.verdict.',
     inputSchema: { projectId: z.string(), revision: z.string().optional() }
   }, wrap(async ({ projectId, revision }) => {
@@ -738,7 +1055,7 @@ export async function registerTools(server) {
     }), images);
   }));
 
-  srv.registerTool('director.verdict', {
+  defineTool('director.verdict', {
     description: 'Persist a structured director verdict for a revision. Human approval remains separate.',
     inputSchema: { projectId: z.string(), revision: z.string().optional(), verdict: z.any() }
   }, wrap(async ({ projectId, revision, verdict }) => {
@@ -748,7 +1065,7 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, revision: saved.revision, path: saved.path, verdict: saved.verdict }));
   }));
 
-  srv.registerTool('director.taste', {
+  defineTool('director.taste', {
     description: 'Save/load/list the owner taste profile. Project scope lives in the project; brand scope is shared across videos and auto-loaded into director.review.',
     inputSchema: {
       action: z.enum(['save', 'load', 'list', 'bind']),
@@ -787,7 +1104,7 @@ export async function registerTools(server) {
     return pack({ ok: true, action, profiles: await listTastes() });
   }));
 
-  srv.registerTool('director.fixplan', {
+  defineTool('director.fixplan', {
     description: 'Turn a verdict into at most three scope-bound fix cards with must-not-change rules, shortcuts to avoid and a validation method.',
     inputSchema: {
       projectId: z.string(), revision: z.string().optional(),
@@ -809,7 +1126,7 @@ export async function registerTools(server) {
     }));
   }));
 
-  srv.registerTool('director.scope_diff', {
+  defineTool('director.scope_diff', {
     description: 'Verify a fix round: frame hashes inside each fix scope may change; frames outside must be pixel-identical.',
     inputSchema: {
       projectId: z.string(), a: z.string(), b: z.string(), revision: z.string().optional()
@@ -821,7 +1138,7 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, a, b, ...result, cards: plan.cards.map(c => ({ id: c.id, scope: c.scope })) }));
   }));
 
-  srv.registerTool('director.benchmarks', {
+  defineTool('director.benchmarks', {
     description: 'List the benchmark library: named technique/register dials (clock, continuity, register, shot lengths, accent, sound).',
     inputSchema: { name: z.string().optional() }
   }, wrap(async ({ name }) => {
@@ -833,7 +1150,7 @@ export async function registerTools(server) {
     return pack({ ok: true, library: await readBenchmarks() });
   }));
 
-  srv.registerTool('director.compare', {
+  defineTool('director.compare', {
     description: 'Head-to-head A/B package for two revisions: side-by-side sheets, machine summary, rubric and a fresh-context comparison brief. LEFT=a, RIGHT=b.',
     inputSchema: { projectId: z.string(), a: z.string(), b: z.string() }
   }, wrap(async ({ projectId, a, b }) => {
@@ -847,7 +1164,7 @@ export async function registerTools(server) {
     }));
   }));
 
-  srv.registerTool('director.compare_save', {
+  defineTool('director.compare_save', {
     description: 'Persist the owner/agent choice from a director.compare head-to-head.',
     inputSchema: { projectId: z.string(), a: z.string(), b: z.string(), winner: z.string(), reason: z.string().optional(), tradeOffs: z.array(z.string()).optional() }
   }, wrap(async ({ projectId, a, b, winner, reason = '', tradeOffs = [] }) => {
@@ -857,7 +1174,7 @@ export async function registerTools(server) {
     return pack(withNext(projectId, saved));
   }));
 
-  srv.registerTool('method.list', {
+  defineTool('method.list', {
     description: 'List reusable creative methods (intent, inputs, checks, budget, provenance). Optionally filter by category or keyword.',
     inputSchema: { category: z.string().optional(), keyword: z.string().optional() }
   }, wrap(async ({ category, keyword }) => pack({
@@ -865,12 +1182,12 @@ export async function registerTools(server) {
     methods: await listMethods({ category: category || null, keyword: keyword || '' })
   })));
 
-  srv.registerTool('method.read', {
+  defineTool('method.read', {
     description: 'Read one full method definition: steps, outputs, measurable checks, budget and provenance.',
     inputSchema: { id: z.string() }
   }, wrap(async ({ id }) => pack({ ok: true, method: await readMethod(id) })));
 
-  srv.registerTool('method.recommend', {
+  defineTool('method.recommend', {
     description: 'Recommend methods for a brief. Deterministic keyword/tag scoring; no model call.',
     inputSchema: { brief: z.string(), category: z.string().optional(), limit: z.number().min(1).max(20).default(5) }
   }, wrap(async ({ brief, category, limit = 5 }) => pack({
@@ -878,7 +1195,7 @@ export async function registerTools(server) {
     recommendations: await recommendMethods(brief, { category: category || null, limit })
   })));
 
-  srv.registerTool('method.apply', {
+  defineTool('method.apply', {
     description: 'Bind a reusable creative method to a project spec. Creates a revision and returns the next tools to call.',
     inputSchema: { projectId: z.string(), methodId: z.string(), options: z.any().optional() }
   }, wrap(async ({ projectId, methodId, options = {} }) => {
@@ -886,14 +1203,14 @@ export async function registerTools(server) {
     return pack(withNext(projectId, r));
   }));
 
-  srv.registerTool('workflow.list', {
+  defineTool('workflow.list', {
     description: 'List built-in and published reusable workflows, plus recent workflow jobs.',
     inputSchema: {}
   }, wrap(async () => pack({
     ok: true, workflows: await listWorkflows(), jobs: await workflowListJobs()
   })));
 
-  srv.registerTool('workflow.create', {
+  defineTool('workflow.create', {
     description: 'Create a workflow from ordered steps. Each step names an existing tool and its args; ${input} placeholders are supported.',
     inputSchema: {
       name: z.string(), description: z.string().optional(), id: z.string().optional(),
@@ -909,7 +1226,7 @@ export async function registerTools(server) {
     return pack({ ok: true, workflow: wf });
   }));
 
-  srv.registerTool('workflow.run', {
+  defineTool('workflow.run', {
     description: 'Run a workflow asynchronously. Returns a jobId immediately; poll with workflow.status.',
     inputSchema: { workflowId: z.string(), inputs: z.any().optional() }
   }, wrap(async ({ workflowId, inputs = {} }) => {
@@ -917,7 +1234,7 @@ export async function registerTools(server) {
     return pack({ ok: true, jobId: job.jobId, projectId: job.projectId, workflowId, status: job.status, nextTools: ['workflow.status'] });
   }));
 
-  srv.registerTool('workflow.status', {
+  defineTool('workflow.status', {
     description: 'Poll a workflow job. Reports step states, outputs and any human gate.',
     inputSchema: { jobId: z.string() }
   }, wrap(async ({ jobId }) => {
@@ -926,7 +1243,7 @@ export async function registerTools(server) {
     return pack(withNext(job.projectId, { ok: true, job }));
   }));
 
-  srv.registerTool('workflow.resume', {
+  defineTool('workflow.resume', {
     description: 'Resume a workflow paused at a human gate.',
     inputSchema: { jobId: z.string(), decision: z.enum(['approve', 'reject']).default('approve'), note: z.string().optional() }
   }, wrap(async ({ jobId, decision = 'approve', note = '' }) => {
@@ -934,12 +1251,12 @@ export async function registerTools(server) {
     return pack({ ok: true, jobId, status: job.status, nextTools: ['workflow.status'] });
   }));
 
-  srv.registerTool('workflow.publish', {
+  defineTool('workflow.publish', {
     description: 'Publish a workflow so it can be reused across projects.',
     inputSchema: { workflowId: z.string() }
   }, wrap(async ({ workflowId }) => pack({ ok: true, workflow: await publishWorkflow(workflowId) })));
 
-  srv.registerTool('plan.propose', {
+  defineTool('plan.propose', {
     description: 'Turn a brief into a deterministic creative plan: three structures, selected direction, method bindings, timed beats, checks and the workflow to run.',
     inputSchema: {
       projectId: z.string().optional(), brief: z.string(), title: z.string().optional(),
@@ -953,14 +1270,14 @@ export async function registerTools(server) {
     return pack({ ok: true, plan, savedTo, note: 'Approve the plan in the workbench, then call plan.apply with the token.' });
   }));
 
-  srv.registerTool('plan.status', {
+  defineTool('plan.status', {
     description: 'Read the current saved plan and its approval state for a project.',
     inputSchema: { projectId: z.string() }
   }, wrap(async ({ projectId }) => pack(withNext(projectId, {
     ok: true, projectId, plan: await loadPlan(projectId)
   }))));
 
-  srv.registerTool('plan.apply', {
+  defineTool('plan.apply', {
     description: 'Apply an approved plan to a project. Requires the plan approval token issued by the web workbench.',
     inputSchema: { projectId: z.string(), planId: z.string(), approvalToken: z.string() }
   }, wrap(async ({ projectId, planId, approvalToken }) => {
@@ -968,26 +1285,26 @@ export async function registerTools(server) {
     return pack(r);
   }));
 
-  srv.registerTool('material.list', {
+  defineTool('material.list', {
     description: 'List procedural OpenPBR material recipes: skin, cloth and wet asphalt.',
     inputSchema: { category: z.string().optional(), keyword: z.string().optional() }
   }, wrap(async ({ category, keyword }) => pack({
     ok: true, materials: await listMaterials({ category: category || '', keyword: keyword || '' })
   })));
 
-  srv.registerTool('material.read', {
+  defineTool('material.read', {
     description: 'Read a full material recipe: OpenPBR parameters, steps, GLSL reference and checks.',
     inputSchema: { id: z.string() }
   }, wrap(async ({ id }) => pack({ ok: true, material: await readMaterial(id) })));
 
-  srv.registerTool('material.recommend', {
+  defineTool('material.recommend', {
     description: 'Recommend material recipes for a visual brief. Deterministic keyword scoring; no model call.',
     inputSchema: { brief: z.string(), limit: z.number().min(1).max(10).default(3) }
   }, wrap(async ({ brief, limit = 3 }) => pack({
     ok: true, brief, recommendations: await recommendMaterials(brief, limit)
   })));
 
-  srv.registerTool('material.apply', {
+  defineTool('material.apply', {
     description: 'Bind a procedural material recipe into spec.materials. Does not call a model.',
     inputSchema: { projectId: z.string(), materialId: z.string(), options: z.any().optional() }
   }, wrap(async ({ projectId, materialId, options = {} }) => {
@@ -995,12 +1312,12 @@ export async function registerTools(server) {
     return pack(withNext(projectId, r));
   }));
 
-  srv.registerTool('pathtrace.info', {
+  defineTool('pathtrace.info', {
     description: 'Inspect the bundled MuTracer runtime. Reports version and runtime files; no model call.',
     inputSchema: {}
   }, wrap(async () => pack({ ok: true, runtime: await pathtraceRuntimeInfo() })));
 
-  srv.registerTool('pathtrace.configure', {
+  defineTool('pathtrace.configure', {
     description: 'Set offline path-trace renderer and quality (samples, previewSamples, bounces, seed, denoiser, backend). Creates a new revision.',
     inputSchema: {
       projectId: z.string(),
@@ -1039,7 +1356,7 @@ export async function registerTools(server) {
     }));
   }));
 
-  srv.registerTool('asset.add', {
+  defineTool('asset.add', {
     description: 'Register an agent-supplied reference/production asset (image, HDRI, texture, model, audio, document) with source/license/author provenance. Accepts base64 bytes or an http(s) URL. No model is called.',
     inputSchema: {
       projectId: z.string().optional(),
@@ -1062,19 +1379,19 @@ export async function registerTools(server) {
     return projectId ? pack(withNext(projectId, r)) : pack(r);
   }));
 
-  srv.registerTool('asset.list', {
+  defineTool('asset.list', {
     description: 'List registered assets with license tier and binding state. Optionally filter by project and kind.',
     inputSchema: { projectId: z.string().optional(), kind: z.string().optional() }
   }, wrap(async ({ projectId, kind }) => pack({
     ok: true, assets: await listAssets({ projectId: projectId || '', kind: kind || '' })
   })));
 
-  srv.registerTool('asset.read', {
+  defineTool('asset.read', {
     description: 'Read one asset record: provenance, SHA-256, licence tier and binding.',
     inputSchema: { id: z.string() }
   }, wrap(async ({ id }) => pack({ ok: true, asset: await readAsset(id) })));
 
-  srv.registerTool('asset.bind', {
+  defineTool('asset.bind', {
     description: 'Bind an asset to a project slot (environment = HDRI; character/reference = provenance). Restricted licences need rightsConfirmed:true.',
     inputSchema: {
       projectId: z.string(), assetId: z.string(),
@@ -1098,10 +1415,26 @@ export async function registerTools(server) {
     return pack(withNext(projectId, r));
   }));
 
-  srv.registerTool('asset.remove', {
+  defineTool('asset.remove', {
     description: 'Remove an unbound asset file and library record.',
     inputSchema: { id: z.string() }
   }, wrap(async ({ id }) => pack(await removeAsset(id))));
+
+  // ---- Public tool surface (v0.5: domain tools + legacy alias bridge) ----
+  const domains = registerDomainTools(srv, registry);
+  if (!installLegacyAliasBridge(srv, domains)) {
+    log('WARN legacy alias bridge unavailable; old dotted tool names are no longer callable');
+  }
+  toolCatalogCache = {
+    domains: [...domains].map(([domain, actions]) => ({
+      tool: domain,
+      actions: actions.map(a => a.action),
+      writeActions: actions.filter(a => isWriteCall(a.name, { action: a.action })).map(a => a.action)
+    })),
+    standalone: [...STANDALONE_TOOLS.values()],
+    legacy: [...registry.keys()],
+    registered: domains.size + STANDALONE_TOOLS.size
+  };
 
   // ---- Resources ----
   srv.registerResource('style-index', 'video://styles', {

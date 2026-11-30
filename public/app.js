@@ -91,16 +91,16 @@ async function loadDetail() {
 
 /* ---------- home ---------- */
 const TOOLS = [
-  { n: 'project.create', d: '一句话立项：画幅、时长、BPM、风格与音频', p: '为我的品牌做一支 30 秒 16:9 产品发布片，深色影院感 + 金色数据视觉。' },
-  { n: 'reference.extract', d: '从品牌官网抓配色、字体与主题色', p: '提取 https://www.mcmarkets.com/ 的视觉风格，生成 look/score 初稿。' },
-  { n: 'scene.build', d: 'template / custom / pathtrace 三种场景模式', p: '用 custom 模式写一个 renderAt(t) 场景，逐帧绘制产品界面。' },
-  { n: 'pathtrace.configure', d: '离线路径追踪：spp、seed、去噪、材质', p: '把当前项目改成离线路径追踪渲染，48 spp、固定 seed、WebGPU OIDN；先给我小时级预算。' },
-  { n: 'asset.add', d: '提供参考图 / HDRI / 模型 / 贴图，带来源与许可证', p: '把我给的这张 CC0 HDRI 注册为项目素材，源地址与作者照实记录，然后绑定到环境光。' },
-  { n: 'score.set', d: '用和弦与段落写配乐，自动对齐 BPM', p: '给当前项目设置 108 BPM 的 cinematic 配乐，10 个段落逐步增强。' },
-  { n: 'director.review', d: '独立导演：证据包 + 九轴评审', p: '对当前 revision 做一次独立导演审阅，输出 ship / one-more-pass。' },
-  { n: 'qa.beauty', d: '亮度、对比、饱和度、节拍对齐自检', p: '跑一次审美自检，告诉我哪几项需要人工复核。' },
-  { n: 'render.start', d: '本地 Chromium 逐帧 + FFmpeg 编码', p: '渲染当前项目为 1080p / 30fps，完成后做 QA。' },
-  { n: 'deliver.export', d: '工作台人工批准后才可导出', p: '在工作台批准当前版本后导出 MP4 与 manifest。' }
+  { n: 'project · create', d: '一句话立项：画幅、时长、BPM、风格与音频', p: '为我的品牌做一支 30 秒 16:9 产品发布片，深色影院感 + 金色数据视觉。' },
+  { n: 'reference · extract', d: '从品牌官网抓配色、字体与主题色', p: '提取 https://www.mcmarkets.com/ 的视觉风格，生成 look/score 初稿。' },
+  { n: 'scene · build', d: 'template / custom / pathtrace 三种场景模式', p: '用 custom 模式写一个 renderAt(t) 场景，逐帧绘制产品界面。' },
+  { n: 'pathtrace · configure', d: '离线路径追踪：spp、seed、去噪、材质', p: '把当前项目改成离线路径追踪渲染，48 spp、固定 seed、WebGPU OIDN；先给我小时级预算。' },
+  { n: 'asset · add', d: '提供参考图 / HDRI / 模型 / 贴图，带来源与许可证', p: '把我给的这张 CC0 HDRI 注册为项目素材，源地址与作者照实记录，然后绑定到环境光。' },
+  { n: 'score · set', d: '用和弦与段落写配乐，自动对齐 BPM', p: '给当前项目设置 108 BPM 的 cinematic 配乐，10 个段落逐步增强。' },
+  { n: 'director · review', d: '独立导演：证据包 + 九轴评审', p: '对当前 revision 做一次独立导演审阅，输出 ship / one-more-pass。' },
+  { n: 'qa · beauty', d: '亮度、对比、饱和度、节拍对齐自检', p: '跑一次审美自检，告诉我哪几项需要人工复核。' },
+  { n: 'render · start', d: '本地 Chromium 逐帧 + FFmpeg 编码', p: '渲染当前项目为 1080p / 30fps，完成后做 QA。' },
+  { n: 'deliver · export', d: '工作台人工批准后才可导出', p: '在工作台批准当前版本后导出 MP4 与 manifest。' }
 ];
 
 function projectCards() {
@@ -286,7 +286,7 @@ function renderHome() {
   if (send) send.onclick = () => {
     const text = $('#briefBox').value.trim();
     if (!text) { toast('先写一句你的创作需求'); return; }
-    const prompt = `请用 CodeVideo MCP 完成这个视频任务：\n${text}\n\n流程：project.create → plan.storyboard → scene.build → preview.stills → render.start → qa.report → director.review → 工作台人工批准 → deliver.export。`;
+    const prompt = `请用 CodeVideo MCP 完成这个视频任务：\n${text}\n\n流程：project(create) → plan(storyboard) → scene(build) → preview(stills) → render(start) → qa(report) → director(review) → 工作台人工批准 → deliver(export)。`;
     copy(prompt);
     toast('任务提示词已复制，粘贴给你的智能体即可');
   };
@@ -353,7 +353,7 @@ function renderPane(d) {
     $('#refresh').onclick = loadAll;
     $('#approve').onclick = async () => {
       const r = await api(`/api/projects/${current}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision: d.project.revision }) });
-      $('#approveOut').innerHTML = `批准令牌：<code>${esc(r.approvalToken)}</code><br>把它交给你的智能体，用于 <code>deliver.export</code>。`;
+      $('#approveOut').innerHTML = `批准令牌：<code>${esc(r.approvalToken)}</code><br>把它交给你的智能体，用于 <code>deliver</code> 的 <code>export</code> 动作。`;
       copy(r.approvalToken);
       toast('批准令牌已复制');
     };

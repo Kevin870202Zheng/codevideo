@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node src/index.js",
     "smoke": "node scripts/smoke-test.mjs",
+    "tools": "node scripts/tool-inventory.mjs",
     "styles:check": "node scripts/check-styles.mjs"
   },
   "engines": {

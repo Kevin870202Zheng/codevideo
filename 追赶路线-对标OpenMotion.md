@@ -64,6 +64,8 @@
 
 ### v0.5「收敛」——确定主链，砍掉分叉
 
+**状态：已完成（2026-11-30），验收记录见 [版本-v0.5-收敛.md](./版本-v0.5-收敛.md)。实际结果：64 个处理器收敛为 23 个域工具，旧点号名经别名桥继续可用。**
+
 目标：一条可讲清楚的主链：`brief → plan → spec → scene(template|custom) → renderAt → stills/video → QA → director → approval → deliver`。
 
 交付：
