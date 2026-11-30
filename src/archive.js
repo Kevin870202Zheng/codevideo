@@ -4,6 +4,7 @@ import { config, log } from './config.js';
 import { getProject, createProject, writeProjectFile, nextRevision, appendDecision, projectDir } from './store.js';
 import { rights } from './assets.js';
 import { styleRead } from './styles.js';
+import { rendererEnvironment } from './renderer.js';
 import { writeZip, readZip, ZIP_LIMITS } from './zip.js';
 import { validateSpec } from './schema.js';
 import { ensureDir, sha256, now, fileExists } from './util.js';
@@ -137,6 +138,7 @@ export async function exportArchive(projectId, { revision = null } = {}) {
   const manifest = {
     format: FORMAT, formatVersion: FORMAT_VERSION, createdAt,
     source: { projectId, revision: rev, title: spec.title || '' },
+    environment: await rendererEnvironment(),
     files: manifestFiles,
     excluded,
     notice: 'NOTICE.md',
@@ -217,6 +219,20 @@ export async function importArchive(input = {}) {
   const check = validateSpec(spec);
   if (!check.ok) throw archiveError('SPEC_INVALID', 'spec.json fails schema validation', { problems: check.errors.slice(0, 10) });
 
+  // Frames depend on the browser, the encoder and the platform. Differences do not
+  // block the import, but they are reported: a re-render may not match the source.
+  const here = await rendererEnvironment();
+  const was = manifest.environment || null;
+  const major = v => (String(v || '').match(/(\d+)\./) || [])[1] || null;
+  const differences = [];
+  if (!was) differences.push('archive has no environment record (made before v0.11)');
+  else {
+    if (major(was.chromium) !== major(here.chromium)) differences.push(`chromium ${was.chromium} -> ${here.chromium}`);
+    if (String(was.ffmpeg).split(' ')[2] !== String(here.ffmpeg).split(' ')[2]) differences.push(`ffmpeg ${was.ffmpeg} -> ${here.ffmpeg}`);
+    if (was.platform !== here.platform || was.arch !== here.arch) differences.push(`platform ${was.platform}/${was.arch} -> ${here.platform}/${here.arch}`);
+  }
+  const environment = { archived: was, current: here, differences, sameEnvironment: differences.length === 0 };
+
   const created = await createProject({ title: `${spec.title || 'Imported'} (imported)`, brief: spec.brief || '', aspect: spec.aspect, duration: spec.duration, fps: spec.fps });
   const id = created.projectId;
   for (const [name, data] of byName) {
@@ -232,7 +248,7 @@ export async function importArchive(input = {}) {
   await appendDecision(id, `[import] from ${src.projectId || 'unknown'} @ ${src.revision || 'unknown'} · ${manifest.files.length} files · archive sha256 ${sha256(buf).slice(0, 12)}`);
   const revision = await nextRevision(id, `import ${src.projectId || 'archive'}@${src.revision || '?'}`);
   return {
-    ok: true, projectId: id, revision, importedFrom: src,
+    ok: true, projectId: id, revision, importedFrom: src, environment,
     files: manifest.files.length, excluded: manifest.excluded || [],
     note: 'New project; the original is untouched. Run verify(action:"lint") then scene/render as usual.'
   };

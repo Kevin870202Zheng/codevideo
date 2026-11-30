@@ -118,6 +118,25 @@ export async function editTimeline(projectId, { edits = [], order = null, note =
       }
       layoutChanged = true;
     }
+    if (e.shape !== undefined) {
+      if (spec.sceneMode === 'custom') throw fail('TIMELINE_INVALID', `${e.shotId}: custom scenes draw their own shapes`);
+      if (e.shape === null) cur.shape = undefined;
+      else {
+        const x = Number(e.shape.x), y = Number(e.shape.y);
+        if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) throw fail('TIMELINE_INVALID', `${e.shotId}: shape x and y must be between 0 and 1`);
+        cur.shape = { x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 };
+      }
+      layoutChanged = true;
+    }
+    if (e.cameraAmount !== undefined) {
+      if (e.cameraAmount === null) cur.cameraAmount = undefined;
+      else {
+        const a = Number(e.cameraAmount);
+        if (!(a >= 0.25 && a <= 2)) throw fail('TIMELINE_INVALID', `${e.shotId}: cameraAmount must be 0.25..2`);
+        cur.cameraAmount = a;
+      }
+      layoutChanged = true;
+    }
     if (e.camera !== undefined) {
       if (!CAMERA_MOVES.includes(String(e.camera))) throw fail('TIMELINE_INVALID', `${e.shotId}: camera must be one of ${CAMERA_MOVES.join(', ')}`);
       cur.camera = String(e.camera);

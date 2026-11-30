@@ -84,7 +84,7 @@ const solid = path.join(ws, 'solid.mp4');
 execFileSync(FFMPEG, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=0x336699:s=320x180:d=3', '-r', '12', '-pix_fmt', 'yuv420p', solid]);
 const solidReg = await assets.addAsset({ kind: 'video', projectId: id, filePath: solid, license: 'owned' });
 const solidRes = await breakdownReference(id, solidReg.asset, { threshold: 0.2 });
-if (solidRes.cuts.length || !solidRes.warnings.some(w => /no hard cuts/.test(w))) fail('continuous clip should report no cuts with a warning');
+if (solidRes.cuts.length || !solidRes.warnings.some(w => /no cuts found/.test(w)) || solidRes.dissolves.length) fail('continuous clip should report no cuts with a warning');
 ok('continuous clip: no cuts, reported as a warning');
 
 // ---- 7. shotsFromCuts edge cases

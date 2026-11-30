@@ -16,6 +16,7 @@ import { config, log } from './config.js';
 import { ensureDir, sha256, makeId, now, fileExists } from './util.js';
 import { getProject, saveSpec, nextRevision, appendDecision, writeProjectFile } from './store.js';
 import { probeVideo, probeAudio } from './video.js';
+import { normaliseClip } from './clips.js';
 
 const LIB = path.join(config.workspace, '_assetLibrary.json');
 const KINDS = ['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font', 'video'];
@@ -320,7 +321,9 @@ export async function bindAsset(projectId, assetId, target = 'reference', option
     sceneRel = path.posix.join('assets', 'video', asset.id + extOf(asset.filename));
     await writeProjectFile(projectId, sceneRel, await fsp.readFile(src));
     spec.shots = spec.shots || {};
-    spec.shots[shotId] = { ...(spec.shots[shotId] || {}), clip: { assetId: asset.id, storedPath: sceneRel, inSec, sha256: asset.sha256, durationSec: duration } };
+    const fp = options.footage || {};
+    const display = normaliseClip({ speed: fp.speed, loop: fp.loop, mode: fp.mode, rect: fp.rect, opacity: fp.opacity, audio: fp.audio });
+    spec.shots[shotId] = { ...(spec.shots[shotId] || {}), clip: { assetId: asset.id, storedPath: sceneRel, inSec, sha256: asset.sha256, durationSec: duration, ...display } };
   }
   if (target === 'font') {
     if (asset.kind !== 'font') throw Object.assign(new Error('font binding requires a font asset'), { code: 'BAD_BINDING' });

@@ -9,7 +9,7 @@ export const SPEC_SCHEMA_VERSION = 1;
 export const CAMERA_MOVES = ['static', 'slow-push', 'pull-back', 'pan-left', 'pan-right'];
 
 // Transition out of a shot, drawn over the last `duration` fraction of that shot.
-export const TRANSITION_TYPES = ['polygon', 'dip', 'wipe-left', 'wipe-right', 'cut'];
+export const TRANSITION_TYPES = ['polygon', 'dip', 'wipe-left', 'wipe-right', 'dissolve', 'cut'];
 
 export const specSchema = z.object({
   title: z.string().min(1).optional(),
@@ -39,13 +39,20 @@ export const specSchema = z.object({
     caption: z.string().optional(),
     camera: z.string().optional(),
     emphasis: z.string().optional(),
+    cameraAmount: z.number().min(0.25).max(2).optional(),
+    shape: z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }).optional(),
     transition: z.object({
-      type: z.enum(['polygon', 'dip', 'wipe-left', 'wipe-right', 'cut']).optional(),
+      type: z.enum(['polygon', 'dip', 'wipe-left', 'wipe-right', 'dissolve', 'cut']).optional(),
       duration: z.number().min(0.02).max(0.6).optional()
     }).optional()
   }).passthrough()).optional(),
   shotOrder: z.array(z.string()).optional(),
   captions: z.array(z.object({ t0: z.number(), t1: z.number(), text: z.string() }).passthrough()).optional(),
+  captionStyle: z.object({
+    position: z.enum(['top', 'bottom']).optional(),
+    outline: z.boolean().optional(),
+    size: z.number().min(0.02).max(0.06).optional()
+  }).passthrough().optional(),
   voice: z.object({
     assetId: z.string().optional(),
     storedPath: z.string(),

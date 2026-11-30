@@ -45,7 +45,7 @@ import { verifyRender, readVerify } from './verify.js';
 import { lintProject } from './lint.js';
 import { readTimeline, editTimeline } from './timeline.js';
 import { checkTextLayout } from './layout.js';
-import { addAnnotation, listAnnotations, resolveAnnotation } from './annotations.js';
+import { addAnnotation, listAnnotations, resolveAnnotation, buildFixCards } from './annotations.js';
 import { breakdownReference, probeAudio } from './video.js';
 import { setCaptions } from './captions.js';
 import { estimateBudget } from './budget.js';
@@ -611,8 +611,10 @@ export async function registerTools(server) {
         caption: z.string().optional(),
         camera: z.enum(['static', 'slow-push', 'pull-back', 'pan-left', 'pan-right']).optional(),
         layout: z.union([z.null(), z.object({ x: z.number(), y: z.number() })]).optional().describe('text anchor, 0..1 of the frame; null restores the default'),
+        shape: z.union([z.null(), z.object({ x: z.number(), y: z.number() })]).optional().describe('centre of the background shape, 0..1; null restores the default'),
+        cameraAmount: z.union([z.null(), z.number().min(0.25).max(2)]).optional().describe('scales the camera move; 1 is the default'),
         transition: z.union([z.null(), z.object({
-          type: z.enum(['polygon', 'dip', 'wipe-left', 'wipe-right', 'cut']).optional(),
+          type: z.enum(['polygon', 'dip', 'wipe-left', 'wipe-right', 'dissolve', 'cut']).optional(),
           duration: z.number().min(0.02).max(0.6).optional()
         })]).optional()
       })).optional(),
@@ -882,13 +884,18 @@ export async function registerTools(server) {
 
   defineTool('feedback.annotate', {
     description: 'Pin a review note to a time in the video. Stored with the shot it falls in and the revision it was written against. Does not create a revision.',
-    inputSchema: { projectId: z.string(), t: z.number(), text: z.string(), author: z.string().optional() }
+    inputSchema: { projectId: z.string(), t: z.number(), text: z.string(), author: z.string().optional(), region: z.object({ x: z.number(), y: z.number() }).optional().describe('point in the frame, 0..1') }
   }, wrap(async (a) => pack(withNext(a.projectId, await addAnnotation(a.projectId, a)))));
 
   defineTool('feedback.annotations', {
     description: 'List time-pinned review notes with status counts; notes from an older revision are flagged stale.',
-    inputSchema: { projectId: z.string(), status: z.enum(['open', 'resolved', 'wontfix']).optional() }
-  }, wrap(async ({ projectId, status }) => pack(withNext(projectId, await listAnnotations(projectId, { status: status || null })))));
+    inputSchema: { projectId: z.string(), status: z.enum(['open', 'resolved', 'wontfix']).optional(), since: z.string().optional().describe('return only notes created after this cursor (the previous result cursor)') }
+  }, wrap(async ({ projectId, status, since }) => pack(withNext(projectId, await listAnnotations(projectId, { status: status || null, since: since || null })))));
+
+  defineTool('feedback.fixcards', {
+    description: 'Turn open time-pinned notes into fix cards: instruction, suggested tools, what must not change, and how to validate. Writes reviews/fixcards.json; does not change the project.',
+    inputSchema: { projectId: z.string() }
+  }, wrap(async ({ projectId }) => pack(withNext(projectId, await buildFixCards(projectId)))));
 
   defineTool('feedback.resolve', {
     description: 'Mark a time-pinned note as resolved or wontfix, with the resolution that was applied.',
@@ -1529,6 +1536,14 @@ export async function registerTools(server) {
       projectId: z.string(), assetId: z.string(),
       target: z.enum(['environment', 'character', 'prop', 'reference', 'ground', 'sound', 'font', 'clip', 'voice']),
       offsetSec: z.number().min(0).optional().describe('voice target: seconds from the start of the video'),
+      footage: z.object({
+        speed: z.number().min(0.25).max(4).optional().describe('footage playback speed (audio mix needs 0.5-2)'),
+        loop: z.boolean().optional().describe('repeat the clip when the shot is longer than the clip'),
+        mode: z.enum(['background', 'inset']).optional().describe('background fills the frame; inset places it in a rectangle'),
+        rect: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }).optional().describe('inset rectangle, 0..1 of the frame'),
+        opacity: z.number().min(0).max(1).optional(),
+        audio: z.enum(['mute', 'mix']).optional().describe('mix: the footage audio is laid over the bed for this shot')
+      }).optional().describe('clip target: how the footage is shown'),
       gainDb: z.number().min(-30).max(12).optional().describe('voice target: level change in dB'),
       duckDb: z.number().min(0).max(24).optional().describe('voice target: how much the background music drops under the voice'),
       shotId: z.string().optional().describe('clip target: shot to show the footage under'),
@@ -1546,9 +1561,9 @@ export async function registerTools(server) {
       loop: z.boolean().optional(),
       rightsConfirmed: z.boolean().optional()
     }
-  }, wrap(async ({ projectId, assetId, target, channel, height, anchor, x, y, z, rx, ry, rz, scale, poseTime, clip, timeScale, loop, rightsConfirmed, shotId, inSec, family, offsetSec, gainDb, duckDb }) => {
+  }, wrap(async ({ projectId, assetId, target, channel, height, anchor, x, y, z, rx, ry, rz, scale, poseTime, clip, timeScale, loop, rightsConfirmed, shotId, inSec, family, offsetSec, gainDb, duckDb, footage }) => {
     const r = await bindAsset(projectId, assetId, target, {
-      rightsConfirmed, channel, height, anchor, x, y, z, rx, ry, rz, scale, poseTime, clip, timeScale, loop, shotId, inSec, family, offsetSec, gainDb, duckDb
+      rightsConfirmed, channel, height, anchor, x, y, z, rx, ry, rz, scale, poseTime, clip, timeScale, loop, shotId, inSec, family, offsetSec, gainDb, duckDb, footage
     });
     return pack(withNext(projectId, r));
   }));
@@ -1559,15 +1574,21 @@ export async function registerTools(server) {
   }, wrap(async ({ id }) => pack(await removeAsset(id))));
 
   defineTool('spec.captions', {
-    description: 'Set caption cues with times (SRT text or explicit cues). Cues are drawn at the bottom of the frame while t is inside them; they are checked for overlap and against the video length. Creates a revision.',
+    description: 'Set caption cues with times (SRT text, explicit cues, or align lines to the bound voice). Cues are drawn while t is inside them, 1-3 lines, top or bottom; style sets position, outline and size. Checked for overlap and video length. Creates a revision.',
     inputSchema: {
       projectId: z.string(),
       srt: z.string().optional().describe('SRT text; takes precedence over cues'),
       cues: z.array(z.object({ t0: z.number(), t1: z.number(), text: z.string() })).optional(),
+      align: z.array(z.string()).optional().describe('caption lines in order; timed to the bound voice by silence detection (no recognition)'),
+      style: z.object({
+        position: z.enum(['top', 'bottom']).optional(),
+        outline: z.boolean().optional(),
+        size: z.number().min(0.02).max(0.06).optional().describe('font size as a fraction of frame height')
+      }).optional(),
       clear: z.boolean().optional(),
       note: z.string().optional()
     }
-  }, wrap(async ({ projectId, srt, cues, clear, note }) => pack(withNext(projectId, await setCaptions(projectId, { srt: srt || null, cues: cues || null, clear: !!clear, note: note || '' })))));
+  }, wrap(async ({ projectId, srt, cues, align, style, clear, note }) => pack(withNext(projectId, await setCaptions(projectId, { srt: srt || null, cues: cues || null, align: align || null, style: style || null, clear: !!clear, note: note || '' })))));
 
   defineTool('asset.analyze', {
     description: 'Reference breakdown of a video asset: hard-cut detection (colour, not luma), proposed shot timing and sample frames. Read-only: writes analysis/<assetId>/ in the project and does not change spec.json.',

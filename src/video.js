@@ -45,7 +45,7 @@ export async function probeVideo(file) {
  * mean absolute difference between neighbours is compared with a threshold. Luma
  * based scene detectors miss cuts between equally bright colours (red -> green).
  */
-export async function detectCuts(file, { threshold = 0.2, fps = null, maxSeconds = MAX_ANALYSIS_SECONDS } = {}) {
+export async function detectCuts(file, { threshold = 0.2, fps = null, maxSeconds = MAX_ANALYSIS_SECONDS, gradualThreshold = 0.12, lag = 6 } = {}) {
   const ffmpeg = findFfmpeg();
   if (!ffmpeg) throw Object.assign(new Error('ffmpeg not found'), { code: 'NO_FFMPEG' });
   const rate = fps || 12;
@@ -54,6 +54,7 @@ export async function detectCuts(file, { threshold = 0.2, fps = null, maxSeconds
   const args = ['-v', 'error', '-t', String(maxSeconds), '-i', file, '-vf', filter, '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'];
   const cuts = [];
   const diffs = [];
+  const kept = [];
   await new Promise((resolve, reject) => {
     const ff = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let carry = Buffer.alloc(0), prev = null, index = 0, stderr = '';
@@ -71,13 +72,34 @@ export async function detectCuts(file, { threshold = 0.2, fps = null, maxSeconds
           if (d >= threshold) cuts.push({ t: Number((index / rate).toFixed(3)), score: Number(d.toFixed(3)) });
         }
         prev = Buffer.from(frame);
+        kept.push(prev);
         index++;
       }
     });
     ff.on('error', reject);
     ff.on('close', code => (code === 0 ? resolve() : reject(Object.assign(new Error('ffmpeg failed: ' + stderr.slice(-300)), { code: 'ANALYSIS_FAILED' }))));
   });
-  return { sampleRate: rate, frames: diffs.length + 1, threshold, cuts };
+  // Gradual changes (dissolves, fades): frames `lag` apart differ although no single
+  // step is a cut. Windows around hard cuts are excluded so a cut is not counted twice.
+  const cutIdx = cuts.map(c => Math.round(c.t * rate));
+  const gradual = [];
+  let run = null;
+  for (let i = 0; i + lag < kept.length; i++) {
+    if (cutIdx.some(c => Math.abs(i - c) <= lag)) { run = null; continue; }
+    let sum = 0;
+    const a = kept[i], b = kept[i + lag];
+    for (let k = 0; k < frameBytes; k++) sum += Math.abs(a[k] - b[k]);
+    const d = sum / frameBytes / 255;
+    if (d >= gradualThreshold) {
+      if (!run) run = { start: i, end: i + lag, score: d };
+      else { run.end = i + lag; run.score = Math.max(run.score, d); }
+    } else if (run) {
+      gradual.push({ t0: Number((run.start / rate).toFixed(3)), t1: Number((run.end / rate).toFixed(3)), score: Number(run.score.toFixed(3)) });
+      run = null;
+    }
+  }
+  if (run) gradual.push({ t0: Number((run.start / rate).toFixed(3)), t1: Number((run.end / rate).toFixed(3)), score: Number(run.score.toFixed(3)) });
+  return { sampleRate: rate, frames: diffs.length + 1, threshold, cuts, gradual };
 }
 
 /** Cut times -> shot list covering [0, duration]. Cut frames begin new shots. */
@@ -129,7 +151,7 @@ export async function breakdownReference(projectId, asset, { threshold = 0.2, ta
   const proposal = targetDuration ? rescaleShots(shots, targetDuration) : shots;
   const warnings = [];
   if (duration > MAX_ANALYSIS_SECONDS) warnings.push(`only the first ${MAX_ANALYSIS_SECONDS}s were analysed`);
-  if (!detected.cuts.length) warnings.push('no hard cuts found; the clip may be one continuous shot, or the threshold is too high for it');
+  if (!detected.cuts.length && !detected.gradual.length) warnings.push('no cuts found; the clip may be one continuous shot, or the threshold is too high for it');
   if (shots.length > 40) warnings.push(`${shots.length} shots detected; check for fast motion mistaken for cuts (raise threshold)`);
   const dir = `analysis/${asset.id}`;
   const samples = [];
@@ -141,11 +163,12 @@ export async function breakdownReference(projectId, asset, { threshold = 0.2, ta
       samples.push({ shot: s.index + 1, path: rel });
     } catch { /* sample is optional evidence */ }
   }
+  if (detected.gradual.length) warnings.push(`${detected.gradual.length} gradual change(s) found (dissolves or fades); see "dissolves"`);
   const result = {
     projectId, revision: meta.revision, assetId: asset.id, generatedAt: now(),
     source: { license: asset.license, author: asset.author, source: asset.source, sha256: asset.sha256 },
     media, threshold, sampleRate: detected.sampleRate,
-    cuts: detected.cuts, shots, proposal, targetDuration,
+    cuts: detected.cuts, dissolves: detected.gradual, shots, proposal, targetDuration,
     samples, warnings,
     method: 'colour frame-difference on 32x18 RGB frames; hard cuts only (no dissolve or motion classification)'
   };

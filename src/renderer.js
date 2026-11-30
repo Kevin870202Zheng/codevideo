@@ -37,6 +37,19 @@ async function getBrowser(preferChrome = false) {
   return browser;
 }
 
+/** Versions of the software that produces frames; recorded in archives to flag drift. */
+export async function rendererEnvironment() {
+  const ffmpeg = findFfmpeg();
+  let ffmpegLine = null;
+  try {
+    const { stdout } = await execFileAsync(ffmpeg, ['-version']);
+    ffmpegLine = String(stdout).split('\n')[0].trim();
+  } catch { ffmpegLine = 'unavailable'; }
+  let chromium = null;
+  try { chromium = (await getBrowser(false)).version(); } catch { chromium = 'unavailable'; }
+  return { chromium, ffmpeg: ffmpegLine, platform: process.platform, arch: process.arch, node: process.version };
+}
+
 /** Open a built scene for inspection (layout lint). Caller must close page.close(). */
 export async function openScenePage(id, opts = {}) {
   return openScene(id, opts);
@@ -265,14 +278,18 @@ async function applyClipFrame(page, clips, t, state) {
   const file = clips.frameAt(t);
   if (file === state.file) return;
   state.file = file;
-  if (!file) { await page.evaluate(() => { window.__clipImg = null; }); return; }
+  const info = clips.infoAt(t);
+  if (!file) { await page.evaluate(() => { window.__clipImg = null; window.__clipMode = null; }); return; }
   const src = 'data:image/png;base64,' + (await fsp.readFile(file)).toString('base64');
-  await page.evaluate(async data => {
+  await page.evaluate(async ({ data, info }) => {
     const im = new Image();
     im.src = data;
     await im.decode();
     window.__clipImg = im;
-  }, src);
+    window.__clipMode = info.mode;
+    window.__clipRect = info.rect;
+    window.__clipOpacity = info.opacity;
+  }, { data: src, info });
 }
 
 async function canvasSize(page) {
@@ -605,12 +622,47 @@ const execFileAsync = promisify(execFile);
  * drops by duckDb for the whole video (a fixed duck, not a sidechain). The bed keeps
  * the video length, the limiter guards against clipping when both are loud.
  */
-async function mixVoice(ffmpeg, bedPath, voicePath, outPath, voice) {
-  const delay = Math.max(0, Math.round(Number(voice.offsetSec || 0) * 1000));
-  const gain = Number(voice.gainDb || 0);
-  const duck = Number(voice.duckDb ?? 8);
-  const graph = `[0:a]volume=${-duck}dB[bed];[1:a]adelay=${delay}|${delay},volume=${gain}dB[v];[bed][v]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[out]`;
-  await execFileAsync(ffmpeg, ['-y', '-v', 'error', '-i', bedPath, '-i', voicePath, '-filter_complex', graph, '-map', '[out]', '-ac', '2', '-ar', '44100', outPath], { maxBuffer: 16 * 1024 * 1024 });
+/**
+ * Mix voice-like tracks (voice, footage audio) over the background bed. The bed is
+ * sidechain-compressed by the sum of the tracks: it drops only while they are
+ * sounding, by an amount set by duckDb. The bed keeps the video length; a limiter
+ * guards against clipping.
+ */
+export async function mixTracks(ffmpeg, bedPath, tracks, outPath, duckDb = 8) {
+  if (!tracks.length) return bedPath;
+  const n = tracks.length;
+  const inputs = ['-i', bedPath];
+  const chains = [];
+  tracks.forEach((tr, i) => {
+    inputs.push('-i', tr.path);
+    const delay = Math.max(0, Math.round(Number(tr.offsetSec || 0) * 1000));
+    chains.push(`[${i + 1}:a]adelay=${delay}|${delay},volume=${Number(tr.gainDb || 0)}dB[t${i + 1}]`);
+  });
+  const sum = n === 1 ? '[t1]' : `${tracks.map((_, i) => `[t${i + 1}]`).join('')}amix=inputs=${n}:duration=longest:normalize=0[sum];[sum]`;
+  const ratio = Math.min(20, Math.max(1, 1 + Number(duckDb) / 2));
+  const graph = [
+    ...chains,
+    `${sum}asplit=2[k1][k2]`,
+    `[0:a][k1]sidechaincompress=threshold=0.02:ratio=${ratio}:attack=20:release=400[bedd]`,
+    `[bedd][k2]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[out]`
+  ].join(';');
+  await execFileAsync(ffmpeg, ['-y', '-v', 'error', ...inputs, '-filter_complex', graph, '-map', '[out]', '-ac', '2', '-ar', '44100', outPath], { maxBuffer: 16 * 1024 * 1024 });
+  return outPath;
+}
+
+/** Footage audio for one clipped shot, time-stretched by its speed (atempo range 0.5-2). */
+async function extractClipAudio(ffmpeg, track, outPath) {
+  if (track.speed < 0.5 || track.speed > 2) {
+    log(`footage audio for ${track.id} skipped: speed ${track.speed} is outside 0.5-2`);
+    return null;
+  }
+  const args = ['-y', '-v', 'error'];
+  if (track.loop) args.push('-stream_loop', '-1');
+  args.push('-ss', String(track.inSec), '-t', String(track.durationSec * track.speed + 0.05), '-i', track.src, '-vn');
+  if (track.speed !== 1) args.push('-af', `atempo=${track.speed}`);
+  args.push('-ac', '2', '-ar', '44100', outPath);
+  try { await execFileAsync(ffmpeg, args, { maxBuffer: 16 * 1024 * 1024 }); }
+  catch (e) { log(`footage audio for ${track.id} failed (${e.message.slice(0, 120)}); the clip is silent`); return null; }
   return outPath;
 }
 
@@ -705,7 +757,8 @@ export async function renderSegment(id, { range = null, profile = {}, onProgress
   const outPath = path.join(revDir, range ? `segment_${start}_${end}.mp4` : 'out.mp4');
 
   let audioPath = null;
-  if (((spec.audio?.type || 'bgm') !== 'none' || spec.voice) && !range) {
+  const footageAudio = clips && !range ? clips.audioTracks() : [];
+  if (((spec.audio?.type || 'bgm') !== 'none' || spec.voice || footageAudio.length) && !range) {
     let list = events, fx = {}, masterOpts = {};
     if (spec.score) {
       const compiled = compileScore(spec.score, duration, Number(spec.bpm || 100));
@@ -715,8 +768,16 @@ export async function renderSegment(id, { range = null, profile = {}, onProgress
     audioPath = path.join(revDir, 'audio.wav');
     await fsp.writeFile(rawPath, synthWav(list || [], duration, 44100, fx));
     audioPath = await masterAudio(exe, rawPath, audioPath, masterOpts);
+    const tracks = [];
     if (spec.voice) {
-      audioPath = await mixVoice(exe, audioPath, path.join(meta.dir, ...String(spec.voice.storedPath).split('/')), path.join(revDir, 'audio.mix.wav'), spec.voice);
+      tracks.push({ path: path.join(meta.dir, ...String(spec.voice.storedPath).split('/')), offsetSec: spec.voice.offsetSec || 0, gainDb: spec.voice.gainDb || 0 });
+    }
+    for (const ft of footageAudio) {
+      const out = path.join(revDir, `footage_${ft.id}.wav`);
+      if (await extractClipAudio(exe, ft, out)) tracks.push({ path: out, offsetSec: ft.offsetSec, gainDb: 0 });
+    }
+    if (tracks.length) {
+      audioPath = await mixTracks(exe, audioPath, tracks, path.join(revDir, 'audio.mix.wav'), spec.voice?.duckDb ?? 8);
     }
   }
 
