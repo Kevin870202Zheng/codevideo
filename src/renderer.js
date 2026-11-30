@@ -253,10 +253,13 @@ async function installLook(page, cfg) {
   }, cfg);
 }
 
-export async function captureFrame(page, t, opts = {}) {
+// Video frames are captured losslessly: a JPEG intermediate costs about 1.8 dB on
+// detailed content before the H.264 encode even starts. Stills stay JPEG (previews).
+export async function captureFrame(page, t, opts = {}, { format = 'jpeg' } = {}) {
   // Path-trace scenes converge asynchronously; awaiting a plain return value is
   // harmless for the 2D/WebGL renderers.
   await page.evaluate(async ({ tt, o }) => { await window.renderAt(tt, o); }, { tt: t, o: opts });
+  if (format === 'png') return page.screenshot({ type: 'png' });
   return page.screenshot({ type: 'jpeg', quality: 92 });
 }
 
@@ -602,14 +605,14 @@ async function masterAudio(ffmpeg, rawPath, outPath, opts = {}) {
 }
 
 function ffmpegArgs({ fps, width, height, audioPath, outPath, scaleTo = null, motionBlur = false }) {
-  const args = ['-y', '-f', 'image2pipe', '-framerate', String(fps), '-vcodec', 'mjpeg', '-i', 'pipe:0'];
+  const args = ['-y', '-f', 'image2pipe', '-framerate', String(fps), '-vcodec', 'png', '-i', 'pipe:0'];
   if (audioPath) args.push('-i', audioPath);
   const filters = [];
   if (motionBlur) filters.push('tmix=frames=3:weights=1 2 1');
   if (scaleTo) filters.push(`scale=${scaleTo[0]}:${scaleTo[1]}:flags=lanczos`);
   if (filters.length) args.push('-vf', filters.join(','));
   if (audioPath) args.push('-map', '0:v:0', '-map', '1:a:0', '-c:a', 'aac', '-b:a', '160k', '-shortest');
-  args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', String(fps), outPath);
+  args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', String(fps), outPath);
   return args;
 }
 
@@ -672,11 +675,11 @@ export async function renderSegment(id, { range = null, profile = {}, onProgress
     for (let i = 0; i < total; i++) {
       const t = Number((start + i / fps).toFixed(5));
       const key = cacheKey(id, fp, t, width, height, extra);
-      const cache = path.join(config.workspace, '_frameCache', key + '.jpg');
+      const cache = path.join(config.workspace, '_frameCache', key + '.png');
       let buf;
       if (await fileExists(cache)) buf = await fsp.readFile(cache);
       else {
-        buf = await captureFrame(page, t, samples ? { samples } : {});
+        buf = await captureFrame(page, t, samples ? { samples } : {}, { format: 'png' });
         await ensureDir(path.dirname(cache));
         await fsp.writeFile(cache, buf);
       }

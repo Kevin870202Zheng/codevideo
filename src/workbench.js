@@ -100,6 +100,17 @@ async function handleTimelineApi(req, res, p, u, id) {
     const frames = await renderStills(id, times, { ...size, save: false });
     return json(res, { ok: true, revision: meta.revision, width: size.width, height: size.height, ms: Date.now() - started, frames: frames.map(f => ({ t: f.t, data: f.data, mimeType: f.mimeType })) });
   }
+  if (p === `/api/projects/${id}/scene` && req.method === 'GET') {
+    const meta = await getProject(id);
+    if (meta.spec?.sceneMode === 'pathtrace' || meta.spec?.renderer === 'pathtrace') {
+      return json(res, { ok: false, code: 'PATHTRACE_NOT_LIVE', message: '路径追踪场景需要 WebGPU 逐帧收敛，不做浏览器实时预览；请用 preview.stills 或 render.start。' }, 409);
+    }
+    const file = path.join(projectDir(id), 'scene', 'index.html');
+    if (!(await fileExists(file))) return json(res, { ok: false, code: 'NO_SCENE', message: '场景尚未构建：先执行 scene(action:"build")。' }, 400);
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(await fsp.readFile(file));
+    return;
+  }
   if (p === `/api/projects/${id}/revision` && req.method === 'GET') {
     const meta = await getProject(id);
     return json(res, { projectId: id, revision: meta.revision, stage: meta.stage, updatedAt: meta.updatedAt });
@@ -210,7 +221,7 @@ export async function startWorkbench() {
         return json(res, { ok: true, plan, savedTo });
       }
 
-      const tl = p.match(/^\/api\/projects\/([^/]+)\/(timeline|proxy|versions|restore|compare|revision)$/);
+      const tl = p.match(/^\/api\/projects\/([^/]+)\/(timeline|proxy|versions|restore|compare|revision|scene)$/);
       if (tl) {
         try { return await handleTimelineApi(req, res, p, u, tl[1]); }
         catch (e) { log('workbench', p, e.message); return failJson(res, e); }

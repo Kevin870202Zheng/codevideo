@@ -312,7 +312,7 @@ function renderShell(d) {
       </div>
       <div class="notice">这是人工审阅界面。机器只证明“没坏”；好不好看需要你亲眼看、亲耳听。导出必须点击下方批准。</div>
       <div class="tabs">
-        ${['overview', 'plan', 'shots', 'timeline', 'spec', 'qa', 'director', 'history'].map(t => `<div class="tab ${tab === t ? 'active' : ''}" data-tab="${t}">${{ overview: '概览', plan: '创作计划', shots: '分镜', timeline: '时间轴', spec: '规格源码', qa: 'QA 与成片', director: '导演审阅', history: '决策记录' }[t]}</div>`).join('')}
+        ${['overview', 'plan', 'shots', 'timeline', 'live', 'spec', 'qa', 'director', 'history'].map(t => `<div class="tab ${tab === t ? 'active' : ''}" data-tab="${t}">${{ overview: '概览', plan: '创作计划', shots: '分镜', timeline: '时间轴', live: '实时预览', spec: '规格源码', qa: 'QA 与成片', director: '导演审阅', history: '决策记录' }[t]}</div>`).join('')}
       </div>
       <div id="pane"></div>
     </div>`;
@@ -322,9 +322,11 @@ function renderShell(d) {
 }
 
 function renderPane(d) {
+  stopLive();
   lastDetail = d;
   const pane = $('#pane');
   if (tab === 'timeline') { renderTimelinePane(d, pane); return; }
+  if (tab === 'live') { renderLivePane(d, pane); return; }
   if (tab === 'overview') {
     const s = d.spec;
     pane.innerHTML = `<div class="grid"><div>
@@ -463,6 +465,108 @@ function renderPane(d) {
     pane.innerHTML = `<div class="card"><h2>决策记录</h2><pre id="hist">加载中…</pre></div>`;
     fetch(`/api/projects/${current}/file?path=history/decisions.md`).then(r => r.text()).then(t => { const el = $('#hist'); if (el) el.textContent = t; });
   }
+}
+
+/* ---------- live preview (browser renderAt, no server render) ---------- */
+let livePlayer = null;
+
+function stopLive() {
+  if (livePlayer) { cancelAnimationFrame(livePlayer.raf); livePlayer = null; }
+}
+
+function renderLivePane(d, pane) {
+  stopLive();
+  const spec = d.spec || {};
+  const dur = Number(spec.duration || 15);
+  const shots = spec.shotOrder || [];
+  if (spec.sceneMode === 'pathtrace' || spec.renderer === 'pathtrace') {
+    pane.innerHTML = `<div class="notice">路径追踪场景需要 WebGPU 逐帧收敛，不提供浏览器实时预览。用「时间轴」看结构，用「QA 与成片」看渲染结果。</div>`;
+    return;
+  }
+  pane.innerHTML = `
+    <div class="card">
+      <h2>实时预览 <span class="badge">${esc(d.project.revision)}</span>
+        <span style="color:var(--muted);font-size:12px;font-weight:400">浏览器直接调用场景的 renderAt(t)，不经服务端；拖动和播放都是即时的</span></h2>
+      <div class="notice">这是预览，不是导出。无声（音频只在渲染时合成）；画面与导出使用同一套 renderAt，但正式成片以 render.start 为准。</div>
+      <div class="live-stage"><iframe id="liveFrame" src="/api/projects/${current}/scene?v=${encodeURIComponent(d.project.revision)}" title="scene preview"></iframe></div>
+      <div id="liveErr" style="color:#ff8a8a;font-size:12px;min-height:16px;margin-top:6px"></div>
+      <div class="live-bar">
+        <button id="livePlay">播放</button>
+        <button class="ghost" id="liveStep">下一帧 +1/12</button>
+        <input id="liveScrub" type="range" min="0" max="${dur}" step="0.01" value="0">
+        <span id="liveTime" class="live-time">0.00 / ${dur.toFixed(2)} s</span>
+        <label style="font-size:12px;color:var(--muted)"><input type="checkbox" id="liveLoop" checked style="width:auto"> 循环</label>
+      </div>
+      <div class="live-shots">${shots.map(id => `<span class="pill" data-shot="${esc(id)}">${esc(id)}</span>`).join('')}</div>
+    </div>`;
+
+  const frame = pane.querySelector('#liveFrame');
+  const err = pane.querySelector('#liveErr');
+  const scrub = pane.querySelector('#liveScrub');
+  const time = pane.querySelector('#liveTime');
+  const playBtn = pane.querySelector('#livePlay');
+  const player = { t: 0, playing: false, raf: 0, last: 0, ready: false };
+  livePlayer = player;
+
+  const draw = t => {
+    player.t = Math.min(dur, Math.max(0, t));
+    scrub.value = player.t;
+    time.textContent = `${player.t.toFixed(2)} / ${dur.toFixed(2)} s`;
+    const shot = d.spec?.shots && shots.find(id => {
+      const x = d.spec.shots[id] || {};
+      return player.t >= Number(x.start ?? 0) && player.t < Number(x.end ?? dur);
+    });
+    pane.querySelectorAll('.live-shots .pill').forEach(el => el.classList.toggle('ok', el.dataset.shot === shot));
+    try {
+      const w = frame.contentWindow;
+      if (!w || !w.renderAt) return;
+      w.renderAt(player.t);
+      err.textContent = '';
+    } catch (e) {
+      err.textContent = '预览错误：' + e.message;
+    }
+  };
+
+  const fitCanvas = () => {
+    try {
+      const doc = frame.contentDocument;
+      const c = doc && doc.querySelector('canvas');
+      if (c) c.style.cssText = 'width:100%;height:100%;display:block;object-fit:contain';
+      if (doc) doc.documentElement.style.cssText = 'width:100%;height:100%;overflow:hidden';
+      if (doc && doc.body) doc.body.style.cssText = 'margin:0;width:100%;height:100%;overflow:hidden';
+    } catch { /* cross-origin never happens here: same origin */ }
+  };
+
+  frame.onload = () => {
+    fitCanvas();
+    player.ready = true;
+    draw(player.t);
+  };
+
+  const tick = now => {
+    if (!livePlayer || livePlayer !== player) return;
+    if (player.playing) {
+      const dt = player.last ? (now - player.last) / 1000 : 0;
+      let next = player.t + dt;
+      if (next >= dur) {
+        if (pane.querySelector('#liveLoop').checked) next = next % dur;
+        else { next = dur; player.playing = false; playBtn.textContent = '播放'; }
+      }
+      draw(next);
+    }
+    player.last = now;
+    player.raf = requestAnimationFrame(tick);
+  };
+  player.raf = requestAnimationFrame(tick);
+
+  playBtn.onclick = () => {
+    player.playing = !player.playing;
+    if (player.playing && player.t >= dur) draw(0);
+    player.last = 0;
+    playBtn.textContent = player.playing ? '暂停' : '播放';
+  };
+  scrub.oninput = () => { player.playing = false; playBtn.textContent = '播放'; draw(Number(scrub.value)); };
+  pane.querySelector('#liveStep').onclick = () => { player.playing = false; playBtn.textContent = '播放'; draw(player.t + 1 / 12); };
 }
 
 /* ---------- timeline (v0.7) ---------- */
