@@ -99,6 +99,14 @@ export async function exportArchive(projectId, { revision = null } = {}) {
   const files = [];
   for (const rel of INCLUDE_TOP) if (await fileExists(path.join(root, ...rel.split('/')))) files.push(rel);
   for (const dir of INCLUDE_DIRS) files.push(...await walk(path.join(root, dir), dir));
+  // The render record (settings and per-frame hashes, no video) lets the receiving
+  // machine reproduce the frames and report whether it did.
+  const extraAbs = new Map();
+  const frameRecord = path.join(root, 'renders', rev, 'frames.json');
+  if (await fileExists(frameRecord)) {
+    files.push('render/frames.json');
+    extraAbs.set('render/frames.json', frameRecord);
+  }
 
   const included = [];
   const excluded = [];
@@ -115,7 +123,7 @@ export async function exportArchive(projectId, { revision = null } = {}) {
   const entries = [];
   const manifestFiles = [];
   for (const rel of included) {
-    const buf = await fsp.readFile(path.join(root, ...rel.split('/')));
+    const buf = await fsp.readFile(extraAbs.get(rel) || path.join(root, ...rel.split('/')));
     total += buf.length;
     if (total > MAX_IMPORT_BYTES) throw archiveError('ARCHIVE_TOO_LARGE', 'project exceeds 256 MB; split assets or export without large HDRIs');
     manifestFiles.push({ path: rel, sha256: sha256(buf), bytes: buf.length });
@@ -175,7 +183,7 @@ async function readArchiveBuffer({ zipPath = '', dataBase64 = '' } = {}) {
   throw archiveError('ARCHIVE_DATA_REQUIRED', 'provide zipPath or dataBase64');
 }
 
-const ALLOWED_PREFIX = ['spec.json', 'history/decisions.md', 'scene/', 'assets/'];
+const ALLOWED_PREFIX = ['spec.json', 'history/decisions.md', 'scene/', 'assets/', 'render/frames.json'];
 
 /**
  * Verify an archive against its manifest and create a NEW project from it.
@@ -235,6 +243,7 @@ export async function importArchive(input = {}) {
 
   const created = await createProject({ title: `${spec.title || 'Imported'} (imported)`, brief: spec.brief || '', aspect: spec.aspect, duration: spec.duration, fps: spec.fps });
   const id = created.projectId;
+  await writeProjectFile(id, 'render/source.json', JSON.stringify({ source: manifest.source || {}, environment, createdAt: now() }, null, 2));
   for (const [name, data] of byName) {
     if (name === 'manifest.json' || name === 'NOTICE.md') continue;
     if (name === 'history/decisions.md') continue;

@@ -51,7 +51,8 @@ export const specSchema = z.object({
   captionStyle: z.object({
     position: z.enum(['top', 'bottom']).optional(),
     outline: z.boolean().optional(),
-    size: z.number().min(0.02).max(0.06).optional()
+    size: z.number().min(0.02).max(0.06).optional(),
+    anchor: z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }).optional()
   }).passthrough().optional(),
   voice: z.object({
     assetId: z.string().optional(),

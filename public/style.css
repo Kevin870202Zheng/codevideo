@@ -172,3 +172,11 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .live-handle{position:absolute;width:22px;height:22px;margin:-11px 0 0 -11px;border:2px solid #ffd166;border-radius:50%;background:rgba(255,209,102,.18);cursor:move;z-index:5;touch-action:none}
 .live-handle.dragging{background:rgba(255,209,102,.5)}
 .live-handle span{position:absolute;left:26px;top:0;font-size:11px;color:#ffd166;white-space:nowrap}
+
+/* v0.12 draggable placement and annotation regions */
+.live-handle.shape{border-color:#7fd1ff;background:rgba(127,209,255,.18)}
+.live-handle.shape span{color:#7fd1ff}
+.live-handle.cap{border-color:#7fe3a0;background:rgba(127,227,160,.18);border-radius:4px;width:44px;height:16px;margin:-8px 0 0 -22px}
+.live-handle.cap span{color:#7fe3a0}
+.live-stage.annotating{cursor:crosshair}
+.live-note{position:absolute;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;background:#ff7ab2;border:2px solid #fff;z-index:4;pointer-events:none}

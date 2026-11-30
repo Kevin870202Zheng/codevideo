@@ -97,6 +97,8 @@ const dbfs = (a, b) => {
   const rms = Math.sqrt(s / Math.max(1, to - from)) / 32768;
   return rms > 0 ? 20 * Math.log10(rms) : -120;
 };
+const audioSeconds = samples.length / 8000;
+if (audioSeconds < 3.9) fail(`rendered audio is ${audioSeconds.toFixed(2)} s; the video is 4 s`);
 const before = dbfs(0.05, 0.85), during = dbfs(1.2, 2.8);
 if (before > -45) fail(`audio before the voice is not silent: ${before.toFixed(1)} dBFS`);
 if (during < -25) fail(`voice not audible during its window: ${during.toFixed(1)} dBFS`);

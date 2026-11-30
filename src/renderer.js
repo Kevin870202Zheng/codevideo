@@ -70,6 +70,23 @@ async function openScene(id, { width, height, scaleFactor = 1, look = null, pref
     const c = document.querySelector('canvas');
     if (c) { c.style.width = w + 'px'; c.style.height = h + 'px'; }
   }, { w: width || 1920, h: height || 1080 });
+  // Custom scenes draw footage with footageDraw(ctx) inside renderAt; the renderer sets
+  // the current frame and its display settings before each capture.
+  await page.evaluate(() => {
+    window.footageDraw = function (ctx) {
+      const im = window.__clipImg;
+      if (!im) return;
+      const W = ctx.canvas.width, H = ctx.canvas.height;
+      if ((window.__clipMode || 'background') !== 'inset') { ctx.drawImage(im, 0, 0, W, H); return; }
+      const r = window.__clipRect || { x: 0.6, y: 0.1, w: 0.35, h: 0.35 };
+      const rw = W * r.w, rh = H * r.h;
+      const sc = Math.max(rw / W, rh / H), sw = rw / sc, sh = rh / sc;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, window.__clipOpacity == null ? 1 : window.__clipOpacity));
+      ctx.drawImage(im, (W - sw) / 2, (H - sh) / 2, sw, sh, W * r.x, H * r.y, rw, rh);
+      ctx.restore();
+    };
+  });
   if (look) await installLook(page, look);
   return { page, dir };
 }
@@ -643,7 +660,9 @@ export async function mixTracks(ffmpeg, bedPath, tracks, outPath, duckDb = 8) {
   const graph = [
     ...chains,
     `${sum}asplit=2[k1][k2]`,
-    `[0:a][k1]sidechaincompress=threshold=0.02:ratio=${ratio}:attack=20:release=400[bedd]`,
+    // sidechaincompress ends with its shortest input; pad the key so the bed keeps its length.
+    `[k1]apad[kp]`,
+    `[0:a][kp]sidechaincompress=threshold=0.02:ratio=${ratio}:attack=20:release=400[bedd]`,
     `[bedd][k2]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[out]`
   ].join(';');
   await execFileAsync(ffmpeg, ['-y', '-v', 'error', ...inputs, '-filter_complex', graph, '-map', '[out]', '-ac', '2', '-ar', '44100', outPath], { maxBuffer: 16 * 1024 * 1024 });
@@ -717,9 +736,15 @@ function ffmpegArgs({ fps, width, height, audioPath, outPath, scaleTo = null, mo
   const filters = [];
   if (motionBlur) filters.push('tmix=frames=3:weights=1 2 1');
   if (scaleTo) filters.push(`scale=${scaleTo[0]}:${scaleTo[1]}:flags=lanczos`);
-  if (filters.length) args.push('-vf', filters.join(','));
+  // RGB -> YUV with the BT.709 matrix (what HD players assume) and tagged as such.
+  // Without this, ffmpeg converts with BT.601 and saturated colours drift on players
+  // that read the file as BT.709 (green 255 came back as 216).
+  filters.push('scale=out_color_matrix=bt709:out_range=tv', 'format=yuv420p');
+  args.push('-vf', filters.join(','));
   if (audioPath) args.push('-map', '0:v:0', '-map', '1:a:0', '-c:a', 'aac', '-b:a', '160k', '-shortest');
-  args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', String(fps), outPath);
+  args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p',
+    '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
+    '-r', String(fps), outPath);
   return args;
 }
 
@@ -867,7 +892,7 @@ export class JobManager {
 
   start({ id, revision, range, profile, events }) {
     const jobId = makeId('j');
-    this.jobs.set(jobId, { jobId, projectId: id, revision, status: 'queued', progress: 0, createdAt: now(), result: null, error: null });
+    this.jobs.set(jobId, { jobId, projectId: id, revision, profile: profile || {}, status: 'queued', progress: 0, createdAt: now(), result: null, error: null });
     const run = async () => {
       const job = this.jobs.get(jobId);
       job.status = 'rendering';
@@ -896,6 +921,14 @@ export class JobManager {
           };
         } catch (e) {
           job.verification = { ok: false, error: e.message };
+        }
+        // Record what produced these frames, so another machine can reproduce them.
+        if (!range && result.frameHashes?.length) {
+          const record = {
+            version: 1, revision, profile: job.profile, fps: result.fps, width: result.width, height: result.height,
+            frames: result.frames, digest: job.frameHashDigest, frameHashes: result.frameHashes, createdAt: now()
+          };
+          await writeProjectFile(id, `renders/${revision}/frames.json`, JSON.stringify(record, null, 2)).catch(e => log('frames.json not written:', e.message));
         }
         job.status = 'done';
       } catch (e) {

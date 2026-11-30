@@ -96,7 +96,7 @@ export async function alignToVoice(projectId, lines) {
   return shifted.map((sg, i) => ({ t0: sg.t0, t1: sg.t1, text: String(lines[i]).trim() }));
 }
 
-const STYLE_KEYS = ['position', 'outline', 'size'];
+const STYLE_KEYS = ['position', 'outline', 'size', 'anchor'];
 
 export async function setCaptions(projectId, { cues = null, srt = null, align = null, clear = false, style = null, note = '' } = {}) {
   const meta = await getProject(projectId);
@@ -111,7 +111,14 @@ export async function setCaptions(projectId, { cues = null, srt = null, align = 
   if (next) spec.captions = next;
   if (style) {
     for (const k of Object.keys(style)) if (!STYLE_KEYS.includes(k)) throw bad('CAPTION_INVALID', `unknown caption style key ${k}`);
-    spec.captionStyle = { ...(spec.captionStyle || {}), ...style };
+    if (style.anchor !== undefined && style.anchor !== null) {
+      const x = Number(style.anchor.x), y = Number(style.anchor.y);
+      if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) throw bad('CAPTION_INVALID', 'anchor x and y must be between 0 and 1');
+      style = { ...style, anchor: { x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 } };
+    }
+    const merged = { ...(spec.captionStyle || {}), ...style };
+    if (style.anchor === null) delete merged.anchor;
+    spec.captionStyle = merged;
   }
   assertValidSpec(spec, 'spec.captions');
   const count = spec.captions?.length || 0;

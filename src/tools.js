@@ -46,6 +46,7 @@ import { lintProject } from './lint.js';
 import { readTimeline, editTimeline } from './timeline.js';
 import { checkTextLayout } from './layout.js';
 import { addAnnotation, listAnnotations, resolveAnnotation, buildFixCards } from './annotations.js';
+import { reproduceRender } from './reproduce.js';
 import { breakdownReference, probeAudio } from './video.js';
 import { setCaptions } from './captions.js';
 import { estimateBudget } from './budget.js';
@@ -976,6 +977,11 @@ export async function registerTools(server) {
     inputSchema: { projectId: z.string(), times: z.array(z.number()).optional() }
   }, wrap(async ({ projectId, times }) => pack(withNext(projectId, await checkTextLayout(projectId, { times: times || null })))));
 
+  defineTool('verify.reproduce', {
+    description: 'Re-render this project on this machine with the settings the source recorded and compare every frame hash. Reports match or the first mismatching frame, and the environment differences from the archive. Writes render/reproduce.json.',
+    inputSchema: { projectId: z.string(), revision: z.string().optional() }
+  }, wrap(async ({ projectId, revision }) => pack(withNext(projectId, await reproduceRender(projectId, { revision: revision || null })))));
+
   defineTool('verify.lint', {
     description: 'Unified project lint: spec schema plus scene structure. runtime:true also opens Chrome for a determinism check.',
     inputSchema: { projectId: z.string(), runtime: z.boolean().default(false) }
@@ -1583,7 +1589,8 @@ export async function registerTools(server) {
       style: z.object({
         position: z.enum(['top', 'bottom']).optional(),
         outline: z.boolean().optional(),
-        size: z.number().min(0.02).max(0.06).optional().describe('font size as a fraction of frame height')
+        size: z.number().min(0.02).max(0.06).optional().describe('font size as a fraction of frame height'),
+        anchor: z.union([z.null(), z.object({ x: z.number(), y: z.number() })]).optional().describe('centre of the caption block, 0..1; null returns to top/bottom placement')
       }).optional(),
       clear: z.boolean().optional(),
       note: z.string().optional()

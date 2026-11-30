@@ -37,7 +37,6 @@ function normalise(clip = {}) {
 }
 
 export function clipKeys(spec = {}) {
-  if (spec.sceneMode === 'custom') return [];
   return Object.entries(spec.shots || {})
     .filter(([, s]) => s?.clip)
     .map(([id, s]) => {
@@ -53,7 +52,6 @@ export function clipKeys(spec = {}) {
  * audio tracks to mix. Null when there is nothing to show.
  */
 export async function prepareClips(projectId, spec, { width, height } = {}) {
-  if (spec.sceneMode === 'custom') return null;
   const shots = Object.entries(spec.shots || {}).filter(([, s]) => s?.clip);
   if (!shots.length) return null;
   if (!(width > 0 && height > 0)) throw Object.assign(new Error('clip frames need a canvas size'), { code: 'CLIP_SIZE' });

@@ -309,7 +309,6 @@ export async function bindAsset(projectId, assetId, target = 'reference', option
     const shotId = String(options.shotId || '');
     const known = new Set([...(spec.shotOrder || []), ...Object.keys(spec.shots || {})]);
     if (!shotId || !known.has(shotId)) throw Object.assign(new Error(`shotId "${shotId}" is not a shot in this project`), { code: 'BAD_BINDING' });
-    if (spec.sceneMode === 'custom') throw Object.assign(new Error('footage shows only in template scenes; custom scenes draw their own background'), { code: 'BAD_BINDING' });
     const duration = Number(asset.media?.durationSec || 0);
     if (!(duration > 0)) throw Object.assign(new Error('video has no duration metadata; re-add it'), { code: 'BAD_BINDING' });
     const inSec = Number(options.inSec ?? 0);

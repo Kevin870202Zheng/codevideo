@@ -484,12 +484,18 @@ function renderLivePane(d, pane) {
     pane.innerHTML = `<div class="notice">路径追踪场景需要 WebGPU 逐帧收敛，不提供浏览器实时预览。用「时间轴」看结构，用「QA 与成片」看渲染结果。</div>`;
     return;
   }
+  const editable = spec.sceneMode !== 'custom';
   pane.innerHTML = `
     <div class="card">
       <h2>实时预览 <span class="badge">${esc(d.project.revision)}</span>
         <span style="color:var(--muted);font-size:12px;font-weight:400">浏览器直接调用场景的 renderAt(t)，不经服务端；拖动和播放都是即时的</span></h2>
-      <div class="notice">这是预览，不是导出。无声（音频只在渲染时合成）；画面与导出使用同一套 renderAt，但正式成片以 render.start 为准。</div>
-      <div class="live-stage"><iframe id="liveFrame" src="/api/projects/${current}/scene?v=${encodeURIComponent(d.project.revision)}" title="scene preview"></iframe><div class="live-handle" id="liveHandle" style="display:none"><span></span></div></div>
+      <div class="notice">这是预览，不是导出。无声（音频只在渲染时合成）；画面与导出使用同一套 renderAt，但正式成片以 render.start 为准。${editable ? '<br>拖动：<b style="color:#ffd166">黄</b> 文字位置 · <b style="color:#7fd1ff">蓝</b> 形状中心 · <b style="color:#7fe3a0">绿</b> 字幕位置。' : '自定义场景的位置由场景代码决定，这里只能看。'}</div>
+      <div class="live-stage" id="liveStage"><iframe id="liveFrame" src="/api/projects/${current}/scene?v=${encodeURIComponent(d.project.revision)}" title="scene preview"></iframe>
+        <div class="live-handle" id="liveHandle" style="display:none"><span></span></div>
+        <div class="live-handle shape" id="liveShape" style="display:none"><span>形状</span></div>
+        <div class="live-handle cap" id="liveCap" style="display:none"><span>字幕</span></div>
+        <div id="liveNotes"></div>
+      </div>
       <div id="liveErr" style="color:#ff8a8a;font-size:12px;min-height:16px;margin-top:6px"></div>
       <div class="live-bar">
         <button id="livePlay">播放</button>
@@ -498,39 +504,62 @@ function renderLivePane(d, pane) {
         <span id="liveTime" class="live-time">0.00 / ${dur.toFixed(2)} s</span>
         <label style="font-size:12px;color:var(--muted)"><input type="checkbox" id="liveLoop" checked style="width:auto"> 循环</label>
       </div>
+      <div class="row" style="margin-top:8px">
+        <button class="ghost" id="liveAnnot">在画面上标注：关</button>
+        <span id="liveAnnotHint" style="color:var(--muted);font-size:12px">开启后点击画面某处，写下这一时刻这一位置的意见</span>
+      </div>
       <div class="live-shots">${shots.map(id => `<span class="pill" data-shot="${esc(id)}">${esc(id)}</span>`).join('')}</div>
     </div>`;
 
   const frame = pane.querySelector('#liveFrame');
+  const stage = pane.querySelector('#liveStage');
   const err = pane.querySelector('#liveErr');
   const scrub = pane.querySelector('#liveScrub');
   const time = pane.querySelector('#liveTime');
   const playBtn = pane.querySelector('#livePlay');
-  const player = { t: 0, playing: false, raf: 0, last: 0, ready: false };
+  const hText = pane.querySelector('#liveHandle');
+  const hShape = pane.querySelector('#liveShape');
+  const hCap = pane.querySelector('#liveCap');
+  const notesBox = pane.querySelector('#liveNotes');
+  const annotBtn = pane.querySelector('#liveAnnot');
+  const player = { t: 0, playing: false, raf: 0, last: 0, ready: false, annotMode: false };
   livePlayer = player;
+  let notes = [];
+  api(`/api/projects/${current}/annotations`).then(r => { notes = r.items || []; draw(player.t); }).catch(() => {});
+
+  const shotAt = t => shots.find(id => {
+    const x = spec.shots?.[id] || {};
+    return t >= Number(x.start ?? 0) && t < Number(x.end ?? dur);
+  });
+  const pct = (el, pos) => { el.style.left = (pos.x * 100) + '%'; el.style.top = (pos.y * 100) + '%'; };
+  const snapX = x => (Math.abs(x - 0.5) < 0.01 ? 0.5 : x);
+  const snapY = y => (Math.abs(y - 0.47) < 0.01 ? 0.47 : Math.abs(y - 0.5) < 0.01 ? 0.5 : y);
+  const clamp01 = v => Math.min(1, Math.max(0, v));
 
   const draw = t => {
     player.t = Math.min(dur, Math.max(0, t));
     scrub.value = player.t;
     time.textContent = `${player.t.toFixed(2)} / ${dur.toFixed(2)} s`;
-    const shot = d.spec?.shots && shots.find(id => {
-      const x = d.spec.shots[id] || {};
-      return player.t >= Number(x.start ?? 0) && player.t < Number(x.end ?? dur);
-    });
+    const shot = shotAt(player.t);
     pane.querySelectorAll('.live-shots .pill').forEach(el => el.classList.toggle('ok', el.dataset.shot === shot));
-    const handle = pane.querySelector('#liveHandle');
-    if (handle) {
-      if (shot && spec.sceneMode !== 'custom') {
-        const L = d.spec.shots[shot]?.layout || { x: 0.5, y: 0.47 };
-        handle.style.display = 'block';
-        handle.style.left = (L.x * 100) + '%';
-        handle.style.top = (L.y * 100) + '%';
-        handle.dataset.shot = shot;
-        handle.querySelector('span').textContent = shot;
-      } else {
-        handle.style.display = 'none';
-      }
+    if (editable && shot) {
+      const L = spec.shots[shot]?.layout || { x: 0.5, y: 0.47 };
+      hText.style.display = 'block'; pct(hText, L); hText.dataset.shot = shot; hText.querySelector('span').textContent = shot;
+      const Sh = spec.shots[shot]?.shape || { x: 0.5, y: 0.47 };
+      hShape.style.display = 'block'; pct(hShape, Sh); hShape.dataset.shot = shot;
+    } else {
+      hText.style.display = 'none'; hShape.style.display = 'none';
     }
+    const cue = (spec.captions || []).find(c => player.t >= c.t0 && player.t < c.t1);
+    if (editable && cue) {
+      const A = spec.captionStyle?.anchor || (spec.captionStyle?.position === 'top' ? { x: 0.5, y: 0.08 } : { x: 0.5, y: 0.9 });
+      hCap.style.display = 'block'; pct(hCap, A);
+    } else {
+      hCap.style.display = 'none';
+    }
+    notesBox.innerHTML = notes
+      .filter(a => a.region && Math.abs(a.t - player.t) <= 0.6)
+      .map(a => `<div class="live-note" title="${esc(a.text)}" style="left:${a.region.x * 100}%;top:${a.region.y * 100}%"></div>`).join('');
     try {
       const w = frame.contentWindow;
       if (!w || !w.renderAt) return;
@@ -548,7 +577,7 @@ function renderLivePane(d, pane) {
       if (c) c.style.cssText = 'width:100%;height:100%;display:block;object-fit:contain';
       if (doc) doc.documentElement.style.cssText = 'width:100%;height:100%;overflow:hidden';
       if (doc && doc.body) doc.body.style.cssText = 'margin:0;width:100%;height:100%;overflow:hidden';
-    } catch { /* cross-origin never happens here: same origin */ }
+    } catch { /* same origin, never cross-origin here */ }
   };
 
   frame.onload = () => {
@@ -557,38 +586,62 @@ function renderLivePane(d, pane) {
     draw(player.t);
   };
 
-  // Drag the text anchor of the shot under the playhead. Release commits one
-  // revision through the timeline service (expectedRevision guarded).
-  const handle = pane.querySelector('#liveHandle');
-  if (handle) handle.onpointerdown = ev => {
-    ev.preventDefault();
-    handle.setPointerCapture(ev.pointerId);
-    const stage = pane.querySelector('.live-stage').getBoundingClientRect();
-    const sid = handle.dataset.shot;
-    let pos = null;
-    handle.classList.add('dragging');
-    handle.onpointermove = e => {
-      let x = Math.min(1, Math.max(0, (e.clientX - stage.left) / stage.width));
-      let y = Math.min(1, Math.max(0, (e.clientY - stage.top) / stage.height));
-      if (Math.abs(x - 0.5) < 0.01) x = 0.5;
-      if (Math.abs(y - 0.47) < 0.01) y = 0.47; else if (Math.abs(y - 0.5) < 0.01) y = 0.5;
-      pos = { x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 };
-      handle.style.left = (pos.x * 100) + '%';
-      handle.style.top = (pos.y * 100) + '%';
+  // One drag helper for every handle: move with the pointer, commit once on release.
+  const drag = (el, snap, commit) => {
+    el.onpointerdown = ev => {
+      ev.preventDefault();
+      el.setPointerCapture(ev.pointerId);
+      const box = stage.getBoundingClientRect();
+      let pos = null;
+      el.classList.add('dragging');
+      el.onpointermove = e => {
+        pos = snap({ x: clamp01((e.clientX - box.left) / box.width), y: clamp01((e.clientY - box.top) / box.height) });
+        pos = { x: Math.round(pos.x * 1000) / 1000, y: Math.round(pos.y * 1000) / 1000 };
+        pct(el, pos);
+      };
+      el.onpointerup = async () => {
+        el.onpointermove = null;
+        el.onpointerup = null;
+        el.classList.remove('dragging');
+        if (!pos) return;
+        try { await commit(pos, el); } catch (e) { toast(e.message); }
+        await loadAll();
+      };
     };
-    handle.onpointerup = async () => {
-      handle.onpointermove = null;
-      handle.onpointerup = null;
-      handle.classList.remove('dragging');
-      if (!pos) return;
-      try {
-        const cur = await api(`/api/projects/${current}/timeline`);
-        const r = await api(`/api/projects/${current}/timeline`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision: cur.revision, edits: [{ shotId: sid, layout: pos }], note: `layout ${sid}` }) });
-        if (r.ok === false) toast(r.message);
-        else toast(`${sid} 文字位置 → ${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}（${r.revision}）`);
-      } catch (e) { toast(e.message); }
+  };
+  const timelineEdit = async (edit, note) => {
+    const cur = await api(`/api/projects/${current}/timeline`);
+    const r = await api(`/api/projects/${current}/timeline`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision: cur.revision, edits: [edit], note }) });
+    if (r.ok === false) toast(r.message); else toast(`${note} → ${r.revision}`);
+  };
+  if (editable) {
+    drag(hText, p => ({ x: snapX(p.x), y: snapY(p.y) }), pos => timelineEdit({ shotId: hText.dataset.shot, layout: pos }, `文字位置 ${hText.dataset.shot}`));
+    drag(hShape, p => ({ x: snapX(p.x), y: snapY(p.y) }), pos => timelineEdit({ shotId: hShape.dataset.shot, shape: pos }, `形状中心 ${hShape.dataset.shot}`));
+    drag(hCap, p => ({ x: snapX(p.x), y: p.y }), async pos => {
+      const cur = await api(`/api/projects/${current}/timeline`);
+      const r = await api(`/api/projects/${current}/caption-style`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision: cur.revision, anchor: pos }) });
+      if (r.ok === false) toast(r.message); else toast(`字幕位置 → ${r.revision}`);
+    });
+  }
+
+  stage.addEventListener('click', async ev => {
+    if (!player.annotMode || ev.target.closest('.live-handle')) return;
+    const box = stage.getBoundingClientRect();
+    const pos = { x: Math.round(clamp01((ev.clientX - box.left) / box.width) * 1000) / 1000, y: Math.round(clamp01((ev.clientY - box.top) / box.height) * 1000) / 1000 };
+    const text = window.prompt(`在 ${player.t.toFixed(2)} s、画面位置 (${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) 写下意见`, '');
+    if (!text || !text.trim()) return;
+    try {
+      const r = await api(`/api/projects/${current}/annotations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t: player.t, text: text.trim(), region: pos }) });
+      if (r.ok === false) toast(r.message); else toast(`批注已记录 @ ${r.annotation.t.toFixed(2)} s`);
       await loadAll();
-    };
+    } catch (e) { toast(e.message); }
+  });
+  annotBtn.onclick = () => {
+    player.annotMode = !player.annotMode;
+    annotBtn.textContent = `在画面上标注：${player.annotMode ? '开' : '关'}`;
+    stage.classList.toggle('annotating', player.annotMode);
+    // Clicks inside an iframe never reach the parent; hand the pointer to the stage.
+    frame.style.pointerEvents = player.annotMode ? 'none' : '';
   };
 
   const tick = now => {

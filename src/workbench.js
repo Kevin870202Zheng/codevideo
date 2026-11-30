@@ -15,6 +15,7 @@ import { estimateBudget } from './budget.js';
 import { fileExists, safeJoin, previewSizeFor } from './util.js';
 import { readTimeline, editTimeline } from './timeline.js';
 import { listAnnotations, addAnnotation, resolveAnnotation } from './annotations.js';
+import { setCaptions } from './captions.js';
 import { listVersions, readVersion, restoreVersion } from './versions.js';
 import { renderStills } from './renderer.js';
 import { assertValidSpec } from './schema.js';
@@ -144,6 +145,12 @@ async function handleTimelineApi(req, res, p, u, id) {
       restorable: { a: sa.restorable, b: sb.restorable }
     });
   }
+  if (p === `/api/projects/${id}/caption-style` && req.method === 'POST') {
+    const body = await readBody(req);
+    const meta = await getProject(id);
+    if (body.expectedRevision && body.expectedRevision !== meta.revision) throw conflict(meta.revision, body.expectedRevision);
+    return json(res, await setCaptions(id, { style: { anchor: body.anchor ?? null }, note: 'workbench caption position' }));
+  }
   const annotationsBase = `/api/projects/${id}/annotations`;
   if (p === annotationsBase && req.method === 'GET') return json(res, await listAnnotations(id));
   if (p === annotationsBase && req.method === 'POST') return json(res, await addAnnotation(id, await readBody(req)));
@@ -227,7 +234,7 @@ export async function startWorkbench() {
         return json(res, { ok: true, plan, savedTo });
       }
 
-      const tl = p.match(/^\/api\/projects\/([^/]+)\/(timeline|proxy|versions|restore|compare|revision|scene|annotations(?:\/[^/]+\/resolve)?)$/);
+      const tl = p.match(/^\/api\/projects\/([^/]+)\/(timeline|proxy|versions|restore|compare|revision|scene|caption-style|annotations(?:\/[^/]+\/resolve)?)$/);
       if (tl) {
         try { return await handleTimelineApi(req, res, p, u, tl[1]); }
         catch (e) { log('workbench', p, e.message); return failJson(res, e); }

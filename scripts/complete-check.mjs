@@ -127,6 +127,16 @@ if (!cap.every(i => i.y < H720 * 0.35)) fail('top caption is not at the top: ' +
 const ys = [...new Set(cap.map(i => Math.round(i.y)))];
 if (ys.length < 2) fail('wrapped lines share one baseline');
 ok(`caption wraps onto ${ys.length} lines at the top with outline (${cap.length} text runs)`);
+// Caption anchor: the block's centre lands where it was placed.
+await setCaptions(cs, { style: { anchor: { x: 0.2, y: 0.8 } } });
+await build(cs);
+const anchored = (await measureTextAt(cs, 1.5)).items.filter(i => i.text.trim() && cueText.includes(i.text.trim()));
+const { canvas: cv } = await measureTextAt(cs, 1.5);
+const cx = anchored.reduce((a, i) => a + i.x, 0) / anchored.length;
+const cy = anchored.reduce((a, i) => a + i.y, 0) / anchored.length;
+// The text block is centred on the anchor; the baseline sits a little below the centre.
+if (!near(cx, cv.w * 0.2, 6) || !near(cy, cv.h * 0.8, cv.h * 0.06)) fail(`caption anchor not honoured: centre (${Math.round(cx)}, ${Math.round(cy)}) for (${Math.round(cv.w * 0.2)}, ${Math.round(cv.h * 0.8)})`);
+ok(`caption anchor honoured (centre at ${Math.round(cx)}, ${Math.round(cy)} px on a ${cv.w}x${cv.h} canvas, anchored at 20%, 80%)`);
 
 // ---- 5. Picture-in-picture: footage inside the rectangle, background outside
 const pipId = await project('pip', { a: { start: 0, end: 2, text: 'Inset' }, b: { start: 2, end: 4, text: 'Plain' } });

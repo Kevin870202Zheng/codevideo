@@ -84,6 +84,20 @@ await assets.addAsset({ kind: 'texture', projectId: B, filename: 'mystery.png', 
 await expectCode('export with unlicensed asset', () => archive.exportArchive(B), 'ASSET_UNLICENSED');
 
 // ---- export A, import as C
+// Render the source through the real render job so it records frames.json.
+const { jobs } = await import('../src/renderer.js');
+const sourceRev = (await store.getProject(A)).revision;
+const jobId = jobs.start({ id: A, revision: sourceRev, profile: { fps: 12, resolution: '720p' } });
+for (let i = 0; i < 600; i++) {
+  const j = jobs.status(jobId);
+  if (j.status === 'done') break;
+  if (j.status === 'failed') fail('source render failed: ' + JSON.stringify(j.error));
+  await new Promise(r => setTimeout(r, 250));
+}
+if (jobs.status(jobId).status !== 'done') fail('source render did not finish');
+if (!(await fsp.stat(path.join(store.projectDir(A), 'renders', sourceRev, 'frames.json'))).size) fail('frames.json not written');
+ok('source render recorded frames.json (settings and per-frame hashes)');
+
 const exported = await archive.exportArchive(A);
 if (!exported.files || exported.excluded.length) fail('unexpected export shape: ' + JSON.stringify(exported).slice(0, 200));
 ok(`project.export: ${exported.files} files, ${exported.bytes} B`);
@@ -101,6 +115,20 @@ ok(`project.import -> new project ${C} (original untouched)`);
 const lintC = await lintProject(C);
 if (!lintC.ok) fail('imported project fails lint: ' + JSON.stringify(lintC.errors).slice(0, 300));
 ok('imported project lints clean');
+
+// ---- reproduction: the imported project re-renders to the source's frame hashes here;
+// a changed scene does not, and the report says where it first differs
+const { reproduceRender } = await import('../src/reproduce.js');
+const rep = await reproduceRender(C);
+if (!rep.match) fail(`imported project does not reproduce the source: first mismatch at frame ${rep.firstMismatchFrame}`);
+if (rep.environmentDifferences.length) fail('same machine reported environment differences: ' + rep.environmentDifferences.join('; '));
+ok(`reproduces the source on this machine (${rep.actual.frames} frames, digest matches)`);
+const cScene = await fsp.readFile(path.join(store.projectDir(C), 'scene/index.html'), 'utf8');
+await store.writeProjectFile(C, 'scene/index.html', cScene.replace('#1a3a6e', '#1a3a6f'));
+const changed = await reproduceRender(C);
+if (changed.match || changed.firstMismatchFrame !== 0) fail('a changed scene still reproduced the source frames');
+ok(`a changed scene is caught: first mismatch at frame ${changed.firstMismatchFrame}`);
+await store.writeProjectFile(C, 'scene/index.html', cScene);
 
 // ---- re-render both and compare frame hashes
 const profile = { fps: 12, resolution: '720p' };
