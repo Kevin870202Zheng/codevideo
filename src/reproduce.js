@@ -18,7 +18,10 @@ async function readJsonOrNull(projectId, rel) {
 export async function reproduceRender(projectId, { revision = null } = {}) {
   const meta = await getProject(projectId);
   const rev = revision || meta.revision;
-  const record = await readJsonOrNull(projectId, 'render/frames.json');
+  // An imported project carries the source record at render/; a project rendered
+  // here carries it with the revision that produced the frames.
+  const record = (await readJsonOrNull(projectId, 'render/frames.json'))
+    || (await readJsonOrNull(projectId, `renders/${rev}/frames.json`));
   if (!record || !Array.isArray(record.frameHashes)) {
     throw Object.assign(new Error('no render/frames.json: render this project, or import an archive that carries one'), { code: 'REPRODUCE_NO_RECORD' });
   }
