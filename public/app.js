@@ -3,6 +3,7 @@ const main = $('#main');
 let current = null, tab = 'overview', homeMode = 'projects', homeFilter = '全部', homeQuery = '';
 let lastDetail = null, tlSelected = null, tlFrameSeq = 0, tlRevision = null, tlFocusT = null;
 const CAMERA_OPTIONS = [['static', '静止'], ['slow-push', '缓慢推进'], ['pull-back', '缓慢拉远'], ['pan-left', '左移'], ['pan-right', '右移']];
+const TRANSITION_OPTIONS = [['polygon', '多边形擦除（默认）'], ['dip', '淡入背景色'], ['wipe-left', '左向擦除'], ['wipe-right', '右向擦除'], ['cut', '硬切（无转场）']];
 let projectsCache = [], methodsCache = [], workflowsCache = [], materialsCache = [], assetsCache = [];
 
 async function api(p, opts) {
@@ -639,6 +640,8 @@ async function renderTimelinePane(d, pane) {
         <label>时长（秒）<input id="tlDur" type="number" step="0.1" min="0.2" value="${sel.duration}" ${idx === shots.length - 1 ? 'disabled' : ''}></label>
         ${idx === shots.length - 1 ? '<div style="color:var(--dim);font-size:11px">末镜头时长 = 总时长 − 前面的镜头；要改请调前面的镜头或规格时长。</div>' : ''}
         <label>镜头运动<select id="tlCam">${CAMERA_OPTIONS.map(([v, label]) => `<option value="${v}" ${sel.camera === v ? 'selected' : ''}>${label}</option>`).join('')}${CAMERA_OPTIONS.some(([v]) => v === sel.camera) ? '' : `<option value="static" selected>旧值「${esc(sel.camera)}」→ 静止</option>`}</select></label>
+        <label>转场（出镜头时）<select id="tlTrans">${TRANSITION_OPTIONS.map(([v, label]) => `<option value="${v}" ${sel.transition?.type === v ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+        <label>转场长度（占本镜头的比例，0.02–0.6）<input id="tlTransDur" type="number" step="0.01" min="0.02" max="0.6" value="${sel.transition?.duration ?? 0.18}"></label>
         <label>文字<input id="tlText" value="${esc(sel.text)}"></label>
         <label>字幕<input id="tlCap" value="${esc(sel.caption)}"></label>
         <div class="row" style="margin-top:10px"><button id="tlApply">应用</button>
@@ -712,7 +715,10 @@ async function renderTimelinePane(d, pane) {
   const applyBtn = pane.querySelector('#tlApply');
   if (applyBtn) {
     applyBtn.onclick = async () => {
-      const edit = { shotId: sel.id, text: pane.querySelector('#tlText').value, caption: pane.querySelector('#tlCap').value, camera: pane.querySelector('#tlCam').value };
+      const edit = {
+        shotId: sel.id, text: pane.querySelector('#tlText').value, caption: pane.querySelector('#tlCap').value, camera: pane.querySelector('#tlCam').value,
+        transition: { type: pane.querySelector('#tlTrans').value, duration: Number(pane.querySelector('#tlTransDur').value) }
+      };
       const durEl = pane.querySelector('#tlDur');
       const dur = durEl && !durEl.disabled ? Number(durEl.value) : sel.duration;
       if (durEl && !durEl.disabled && Math.abs(dur - sel.duration) > 0.001) edit.duration = dur;

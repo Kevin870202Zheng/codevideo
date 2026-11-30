@@ -16,6 +16,7 @@
     "check:layout": "node scripts/layout-check.mjs",
     "check:video": "node scripts/video-check.mjs",
     "check:footage": "node scripts/footage-check.mjs",
+    "check:transitions": "node scripts/transition-check.mjs",
     "styles:check": "node scripts/check-styles.mjs"
   },
   "engines": {

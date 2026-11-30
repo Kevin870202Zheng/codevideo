@@ -606,7 +606,11 @@ export async function registerTools(server) {
         endAt: z.number().optional(),
         text: z.string().optional(),
         caption: z.string().optional(),
-        camera: z.enum(['static', 'slow-push', 'pull-back', 'pan-left', 'pan-right']).optional()
+        camera: z.enum(['static', 'slow-push', 'pull-back', 'pan-left', 'pan-right']).optional(),
+        transition: z.union([z.null(), z.object({
+          type: z.enum(['polygon', 'dip', 'wipe-left', 'wipe-right', 'cut']).optional(),
+          duration: z.number().min(0.02).max(0.6).optional()
+        })]).optional()
       })).optional(),
       order: z.array(z.string()).optional(),
       note: z.string().optional()

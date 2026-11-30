@@ -8,6 +8,9 @@ export const SPEC_SCHEMA_VERSION = 1;
 // background or HUD). Other strings are kept for compatibility and render as static.
 export const CAMERA_MOVES = ['static', 'slow-push', 'pull-back', 'pan-left', 'pan-right'];
 
+// Transition out of a shot, drawn over the last `duration` fraction of that shot.
+export const TRANSITION_TYPES = ['polygon', 'dip', 'wipe-left', 'wipe-right', 'cut'];
+
 export const specSchema = z.object({
   title: z.string().min(1).optional(),
   brief: z.string().optional(),
@@ -35,7 +38,11 @@ export const specSchema = z.object({
     text: z.string().optional(),
     caption: z.string().optional(),
     camera: z.string().optional(),
-    emphasis: z.string().optional()
+    emphasis: z.string().optional(),
+    transition: z.object({
+      type: z.enum(['polygon', 'dip', 'wipe-left', 'wipe-right', 'cut']).optional(),
+      duration: z.number().min(0.02).max(0.6).optional()
+    }).optional()
   }).passthrough()).optional(),
   shotOrder: z.array(z.string()).optional(),
   threeAngles: z.array(z.string()).optional(),

@@ -1,5 +1,5 @@
 import { getProject, saveSpec, nextRevision } from './store.js';
-import { assertValidSpec, CAMERA_MOVES } from './schema.js';
+import { assertValidSpec, CAMERA_MOVES, TRANSITION_TYPES } from './schema.js';
 
 // Timeline domain service. The workbench (drag, duration, text) and the MCP
 // `spec` tool (timeline action) both go through here, so there is one write path
@@ -46,7 +46,8 @@ export async function readTimeline(projectId) {
     }
     return {
       id, index: i, start: round(s.start), end: round(s.end), duration: round(s.end - s.start),
-      camera: s.camera || 'slow-push', text: s.text || '', caption: s.caption || ''
+      camera: s.camera || 'static', text: s.text || '', caption: s.caption || '',
+      transition: s.transition || { type: 'polygon', duration: 0.18 }
     };
   });
   if (rows.length && Math.abs(rows[rows.length - 1].end - duration) > 0.01) {
@@ -94,6 +95,16 @@ export async function editTimeline(projectId, { edits = [], order = null, note =
     const cur = next[e.shotId];
     if (e.text !== undefined) cur.text = String(e.text);
     if (e.caption !== undefined) cur.caption = String(e.caption);
+    if (e.transition !== undefined) {
+      if (e.transition === null) cur.transition = undefined;
+      else {
+        const type = String(e.transition.type || 'polygon');
+        if (!TRANSITION_TYPES.includes(type)) throw fail('TIMELINE_INVALID', `${e.shotId}: transition must be one of ${TRANSITION_TYPES.join(', ')}`);
+        const d = Number(e.transition.duration ?? 0.18);
+        if (!(d >= 0.02 && d <= 0.6)) throw fail('TIMELINE_INVALID', `${e.shotId}: transition duration must be 0.02..0.6 (fraction of the shot)`);
+        cur.transition = { type, duration: d };
+      }
+    }
     if (e.camera !== undefined) {
       if (!CAMERA_MOVES.includes(String(e.camera))) throw fail('TIMELINE_INVALID', `${e.shotId}: camera must be one of ${CAMERA_MOVES.join(', ')}`);
       cur.camera = String(e.camera);
