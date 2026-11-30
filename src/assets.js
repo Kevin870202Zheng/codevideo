@@ -17,18 +17,19 @@ import { ensureDir, sha256, makeId, now, fileExists } from './util.js';
 import { getProject, saveSpec, nextRevision, appendDecision, writeProjectFile } from './store.js';
 
 const LIB = path.join(config.workspace, '_assetLibrary.json');
-const KINDS = ['image', 'hdri', 'texture', 'model', 'audio', 'document'];
+const KINDS = ['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font'];
 const EXT = {
   image: ['.png', '.jpg', '.jpeg', '.webp', '.gif'],
   hdri: ['.hdr'],
   texture: ['.png', '.jpg', '.jpeg', '.webp', '.hdr'],
   model: ['.glb', '.gltf'],
   audio: ['.wav', '.mp3', '.ogg'],
-  document: ['.txt', '.md', '.json', '.pdf']
+  document: ['.txt', '.md', '.json', '.pdf'],
+  font: ['.ttf', '.otf', '.woff', '.woff2']
 };
 const MAX_BYTES = 64 * 1024 * 1024;
 // Licences that permit redistribution/derivative use in a rendered video.
-const USABLE = /^(cc0|cc-by(?:-[0-9.]+)?|cc-by-sa(?:-[0-9.]+)?|mit|apache-2\.0|bsd(?:-[23]-clause)?|public[ -]?domain|owned|self-created|original)/i;
+const USABLE = /^(cc0|cc-by(?:-[0-9.]+)?|cc-by-sa(?:-[0-9.]+)?|mit|apache-2\.0|bsd(?:-[23]-clause)?|public[ -]?domain|owned|self-created|original|ofl(?:-[0-9.]+)?|sil open font license)/i;
 const RESTRICTED = /all rights reserved|proprietary|no commercial|no derivative|editorial only/i;
 
 function extOf(name) { const m = /\.([A-Za-z0-9]+)$/.exec(String(name || '')); return m ? '.' + m[1].toLowerCase() : ''; }
@@ -272,6 +273,17 @@ export async function bindAsset(projectId, assetId, target = 'reference', option
       source: asset.id
     };
   }
+  if (target === 'font') {
+    if (asset.kind !== 'font') throw Object.assign(new Error('font binding requires a font asset'), { code: 'BAD_BINDING' });
+    const src = asset.scope === 'project'
+      ? path.join(config.workspace, asset.projectId, asset.storedPath)
+      : path.join(config.workspace, asset.storedPath);
+    if (!(await fileExists(src))) throw Object.assign(new Error('Asset file missing: ' + asset.storedPath), { code: 'ASSET_FILE_MISSING' });
+    sceneRel = path.posix.join('assets', 'font', asset.id + (extOf(asset.filename) || '.ttf'));
+    await writeProjectFile(projectId, sceneRel, await fsp.readFile(src));
+    const family = String(options.family || asset.name || 'Embedded').replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 40) || 'Embedded';
+    spec.font = { family, assetId: asset.id, storedPath: sceneRel, license: asset.license };
+  }
   if (target === 'ground') {
     if (asset.kind !== 'texture' && asset.kind !== 'image') {
       throw Object.assign(new Error('ground binding requires a texture/image asset'), { code: 'BAD_BINDING' });
@@ -311,6 +323,8 @@ export async function bindAsset(projectId, assetId, target = 'reference', option
         ? '道具 glTF 已复制到 scene/assets；渲染时每帧按骨骼锚点（' + String(options.anchor || 'RightHand') + '）对齐世界变换。'
         : target === 'character'
           ? 'glTF 已复制到 scene/assets；重新执行 scene.build(mode:"pathtrace") 后由 GLTFLoader + THREESync 逐帧蒙皮进入场景。'
+        : target === 'font'
+          ? `字体已复制到 ${sceneRel}（随工程归档）；重新执行 scene.build 后以 @font-face 嵌入场景，并在 __ready 之前完成加载。`
         : target === 'ground'
           ? '贴图已复制到 scene/assets；重新执行 scene.build(mode:"pathtrace") 后作为沥青 map/roughnessMap/normalMap 生效。'
           : '绑定已写入 spec.assets（仅记录溯源与导演参考）。',

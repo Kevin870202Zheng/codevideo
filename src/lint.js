@@ -2,6 +2,7 @@ import { getProject, projectFileExists } from './store.js';
 import { validateSpec } from './schema.js';
 import { validateScene } from './validator.js';
 import { now } from './util.js';
+import { checkTextLayout } from './layout.js';
 
 /**
  * Unified project lint: spec schema + scene structure. Structural errors block
@@ -37,6 +38,15 @@ export async function lintProject(id, { runtime = false } = {}) {
         scope: 'scene', code: 'DETERMINISM',
         message: scene.determinism.ok ? `same t produced the same frame (${scene.determinism.t}s)` : 'same t produced different frames'
       });
+    }
+  }
+
+  if (runtime && sceneExists) {
+    const layout = await checkTextLayout(id);
+    if (layout.error) errors.push({ scope: 'scene', code: 'LAYOUT_UNAVAILABLE', message: layout.error });
+    if (layout.fontError) errors.push({ scope: 'scene', code: 'FONT_LOAD_FAILED', message: layout.fontError });
+    for (const v of layout.violations || []) {
+      errors.push({ scope: 'scene', code: 'TEXT_OVERFLOW', t: v.t, message: `${v.edge} edge by ${v.over}px at t=${v.t}s: "${v.text}"` });
     }
   }
 

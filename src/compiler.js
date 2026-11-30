@@ -36,7 +36,9 @@ function json(value) {
   return JSON.stringify(value);
 }
 
-export function compileScene(spec, { style = null, width = 1920, height = 1080 } = {}) {
+// font: { family, base64 } — embedded so the scene is self-contained and the font bytes
+// enter the scene fingerprint (frame cache). Without it the system stack is used.
+export function compileScene(spec, { style = null, width = 1920, height = 1080, font = null } = {}) {
   const palette = parsePalette(spec, style);
   const bpm = Number(spec.bpm || 96);
   const duration = Number(spec.duration || 15);
@@ -71,7 +73,11 @@ export function compileScene(spec, { style = null, width = 1920, height = 1080 }
   lines.push('<!doctype html>');
   lines.push('<html lang="zh-CN"><head><meta charset="utf-8">');
   lines.push('<title>' + esc(spec.title || 'codevideo') + '</title>');
-  lines.push('<style>html,body{margin:0;padding:0;overflow:hidden;background:' + palette[0] + '}canvas{display:block}</style>');
+  const fontFamily = font ? String(font.family).replace(/[^A-Za-z0-9 _-]/g, '') || 'Embedded' : null;
+  const fontFace = font
+    ? '@font-face{font-family:"' + fontFamily + '";src:url(data:font/ttf;base64,' + font.base64 + ') format("truetype");font-weight:100 900;font-display:block;}'
+    : '';
+  lines.push('<style>' + fontFace + 'html,body{margin:0;padding:0;overflow:hidden;background:' + palette[0] + '}canvas{display:block}</style>');
   lines.push('</head><body>');
   lines.push('<canvas id="c" width="' + width + '" height="' + height + '"></canvas>');
   lines.push('<script>');
@@ -89,7 +95,8 @@ export function compileScene(spec, { style = null, width = 1920, height = 1080 }
   lines.push('function ease(p){return p<0.5?4*p*p*p:1-Math.pow(-2*p+2,3)/2;}');
   lines.push('function seg(t,a,b){return clamp((t-a)/Math.max(0.001,b-a),0,1);}');
   lines.push('function rgba(hex,a){var n=parseInt(hex.slice(1),16);return "rgba("+(n>>16)+","+((n>>8)&255)+","+(n&255)+","+a+")";}');
-  lines.push('function font(size,weight){return (weight||400)+" "+size+"px -apple-system,BlinkMacSystemFont, sans-serif";}');
+  const stack = (fontFamily ? '"' + fontFamily + '", ' : '') + '-apple-system,BlinkMacSystemFont, sans-serif';
+  lines.push('function font(size,weight){return (weight||400)+" "+size+"px ' + stack.replace(/"/g, '\\"') + '";}');
   lines.push('var PARTICLES=(function(){var r=mulberry32(20261128),a=[];for(var i=0;i<160;i++)a.push({x:r(),y:r(),s:0.4+r()*2.2,ph:r()*6.283,sp:0.2+r()*0.8,sh:r()<0.3?1:0});return a;})();');
   lines.push('function background(t){var g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,P[0]);g.addColorStop(1,rgba(P[0],0.86));ctx.fillStyle=g;ctx.fillRect(0,0,W,H);var r=mulberry32(Math.floor(t*FPS));ctx.fillStyle=rgba(P[4],0.06);for(var i=0;i<60;i++)ctx.fillRect(r()*W,r()*H,1+r()*2,1+r()*2);}');
   lines.push('function polygon(cx,cy,radius,sides,rot,fill,stroke){ctx.beginPath();for(var i=0;i<sides;i++){var a=rot+i*2*Math.PI/sides;var x=cx+Math.cos(a)*radius,y=cy+Math.sin(a)*radius;if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);}ctx.closePath();if(fill){ctx.fillStyle=fill;ctx.fill();}if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke();}}');
@@ -142,7 +149,12 @@ export function compileScene(spec, { style = null, width = 1920, height = 1080 }
   lines.push('var DRAW={' + shots.map((s, i) => JSON.stringify(s.id) + ':draw_' + s.id).join(',') + '};');
   lines.push('window.renderAt=function(t){t=clamp(t,0,DUR);background(t);var idx=0;for(var i=0;i<SHOTS.length;i++){if(t>=SHOTS[i].start&&t<SHOTS[i].end){idx=i;break;}}var s=SHOTS[idx];var p=seg(t,s.start,s.end);var cm=cameraFor(s.camera,p);ctx.save();ctx.translate(W*0.5,H*0.5);ctx.scale(cm.z,cm.z);ctx.translate(-W*0.5+cm.dx,-H*0.5);try{(DRAW[s.id]||core)(ctx,p,t);}catch(err){ctx.fillStyle=rgba(P[1],0.7);ctx.font=font(24,400);ctx.fillText("scene error: "+err.message,W*0.5,H*0.9);}ctx.restore();overlayMethod(t);hud(t);};');
   lines.push('window.__audioEvents=' + json(compileAudioEvents(spec)) + ';');
-  lines.push('window.__ready=true;');
+  if (fontFamily) {
+    // Canvas text drawn before the face is loaded would fall back silently; wait for it.
+    lines.push('window.__fontError=null;(document.fonts&&document.fonts.load?document.fonts.load("700 48px \\"' + fontFamily + '\\""):Promise.resolve([])).then(function(){window.__ready=true;},function(e){window.__fontError=String(e);window.__ready=true;});');
+  } else {
+    lines.push('window.__ready=true;');
+  }
   lines.push('window.__sceneMeta=' + json({ title: spec.title, duration, fps, bpm, palette, shots: shots.map(s => ({ id: s.id, start: s.start, end: s.end })) }) + ';');
   lines.push('</script></body></html>');
   return lines.join('\n');

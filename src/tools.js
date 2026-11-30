@@ -10,6 +10,7 @@ import {
 } from './store.js';
 import { loadLibrary, styleList, styleRead, styleRecommend, styleStats } from './styles.js';
 import { compileScene } from './compiler.js';
+import { loadProjectFont } from './fonts.js';
 import { validateScene, patchScene } from './validator.js';
 import { renderStills, jobs, makeContactSheet, synthWav } from './renderer.js';
 import { qaReport, qaDiff, attachFrameHashes, beautyReport, qaMatrix } from './qa.js';
@@ -42,6 +43,7 @@ import { listVersions, readVersion, restoreVersion, ensureCurrentSnapshot, captu
 import { verifyRender, readVerify } from './verify.js';
 import { lintProject } from './lint.js';
 import { readTimeline, editTimeline } from './timeline.js';
+import { checkTextLayout } from './layout.js';
 import { estimateBudget } from './budget.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -687,7 +689,8 @@ export async function registerTools(server) {
     } else {
       let style = null;
       if (spec.styleIds?.[0]) { try { style = await styleRead(spec.styleIds[0]); } catch { /* optional */ } }
-      source = compileScene(spec, { style, width: spec.aspect === '9:16' ? 1080 : spec.aspect === '1:1' ? 1080 : 1920, height: spec.aspect === '9:16' ? 1920 : spec.aspect === '1:1' ? 1080 : 1080 });
+      const font = await loadProjectFont(projectId);
+      source = compileScene(spec, { style, font, width: spec.aspect === '9:16' ? 1080 : spec.aspect === '1:1' ? 1080 : 1920, height: spec.aspect === '9:16' ? 1920 : spec.aspect === '1:1' ? 1080 : 1080 });
       spec.sceneMode = 'template';
     }
     await writeProjectFile(projectId, 'scene/index.html', source);
@@ -939,6 +942,11 @@ export async function registerTools(server) {
     if (!report) throw Object.assign(new Error(`No verification report for ${rev}; run verify(action:"run")`), { code: 'VERIFY_MISSING' });
     return pack(withNext(projectId, { ...report, found: true }));
   }));
+
+  defineTool('verify.layout', {
+    description: 'Text layout check in Chrome: records every drawn text box at sampled times and reports anything crossing the safe zone (constraints.safeInset).',
+    inputSchema: { projectId: z.string(), times: z.array(z.number()).optional() }
+  }, wrap(async ({ projectId, times }) => pack(withNext(projectId, await checkTextLayout(projectId, { times: times || null })))));
 
   defineTool('verify.lint', {
     description: 'Unified project lint: spec schema plus scene structure. runtime:true also opens Chrome for a determinism check.',
@@ -1463,7 +1471,7 @@ export async function registerTools(server) {
     description: 'Register an agent-supplied reference/production asset (image, HDRI, texture, model, audio, document) with source/license/author provenance. Accepts base64 bytes or an http(s) URL. No model is called.',
     inputSchema: {
       projectId: z.string().optional(),
-      kind: z.enum(['image', 'hdri', 'texture', 'model', 'audio', 'document']),
+      kind: z.enum(['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font']),
       name: z.string().optional(),
       filename: z.string().optional(),
       source: z.string().optional().describe('URL or attribution string; recorded verbatim in the manifest.'),
@@ -1498,7 +1506,7 @@ export async function registerTools(server) {
     description: 'Bind an asset to a project slot (environment = HDRI; character/reference = provenance). Restricted licences need rightsConfirmed:true.',
     inputSchema: {
       projectId: z.string(), assetId: z.string(),
-      target: z.enum(['environment', 'character', 'prop', 'reference', 'ground', 'sound']),
+      target: z.enum(['environment', 'character', 'prop', 'reference', 'ground', 'sound', 'font']),
       channel: z.enum(['albedo', 'roughness', 'normal']).optional().describe('ground slot channel'),
       height: z.number().optional().describe('character target height in metres'),
       anchor: z.string().optional().describe('prop bone anchor, e.g. RightHand'),
@@ -1527,7 +1535,7 @@ export async function registerTools(server) {
     description: 'Batch-register assets. Each item is independent: returns per-item ok/code, duplicates by SHA-256 are reused, one bad item does not stop the batch (max 50).',
     inputSchema: {
       items: z.array(z.object({
-        kind: z.enum(['image', 'hdri', 'texture', 'model', 'audio', 'document']),
+        kind: z.enum(['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font']),
         projectId: z.string().optional(), scope: z.enum(['project', 'workspace']).optional(),
         name: z.string().optional(), filename: z.string().optional(),
         filePath: z.string().optional(), dataBase64: z.string().optional(), url: z.string().optional(),

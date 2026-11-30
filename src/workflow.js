@@ -16,6 +16,7 @@ import {
 import { setPath, getPath, now, makeId } from './util.js';
 import { styleRead } from './styles.js';
 import { compileScene } from './compiler.js';
+import { loadProjectFont } from './fonts.js';
 import { validateScene } from './validator.js';
 import { renderStills, makeContactSheet, jobs } from './renderer.js';
 import { qaReport, attachFrameHashes } from './qa.js';
@@ -212,7 +213,8 @@ async function executeStep(step, job, ctx) {
       } else {
         let style = null;
         if (spec.styleIds?.[0]) { try { style = await styleRead(spec.styleIds[0]); } catch { /* optional */ } }
-        source = compileScene(spec, { style, width: spec.aspect === '9:16' ? 1080 : 1920, height: spec.aspect === '9:16' ? 1920 : 1080 });
+        const font = await loadProjectFont(ctx.projectId);
+        source = compileScene(spec, { style, font, width: spec.aspect === '9:16' ? 1080 : 1920, height: spec.aspect === '9:16' ? 1920 : 1080 });
         spec.sceneMode = 'template';
       }
       await writeProjectFile(ctx.projectId, 'scene/index.html', source);

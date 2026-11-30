@@ -36,6 +36,11 @@ async function getBrowser(preferChrome = false) {
   return browser;
 }
 
+/** Open a built scene for inspection (layout lint). Caller must close page.close(). */
+export async function openScenePage(id, opts = {}) {
+  return openScene(id, opts);
+}
+
 async function openScene(id, { width, height, scaleFactor = 1, look = null, preferChrome = false } = {}) {
   const meta = await getProject(id);
   const dir = meta.dir;
