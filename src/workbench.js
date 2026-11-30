@@ -14,6 +14,7 @@ import { listAssets } from './assets.js';
 import { estimateBudget } from './budget.js';
 import { fileExists, safeJoin, previewSizeFor } from './util.js';
 import { readTimeline, editTimeline } from './timeline.js';
+import { listAnnotations, addAnnotation, resolveAnnotation } from './annotations.js';
 import { listVersions, readVersion, restoreVersion } from './versions.js';
 import { renderStills } from './renderer.js';
 import { assertValidSpec } from './schema.js';
@@ -64,8 +65,8 @@ async function serveArtifact(res, p) {
 
 function failJson(res, e) {
   const status = e.code === 'REVISION_CONFLICT' ? 409
-    : ['TIMELINE_INVALID', 'SPEC_INVALID', 'VERSION_NOT_RESTORABLE', 'NO_SCENE', 'TIMES_REQUIRED'].includes(e.code) ? 400
-    : e.code === 'NOT_FOUND' ? 404 : 500;
+    : ['TIMELINE_INVALID', 'SPEC_INVALID', 'VERSION_NOT_RESTORABLE', 'NO_SCENE', 'TIMES_REQUIRED', 'ANNOTATION_TIME', 'ANNOTATION_TEXT', 'ANNOTATION_STATUS'].includes(e.code) ? 400
+    : ['NOT_FOUND', 'ANNOTATION_NOT_FOUND'].includes(e.code) ? 404 : 500;
   return json(res, { ok: false, applied: false, code: e.code || 'ERROR', message: e.message, ...(e.currentRevision ? { currentRevision: e.currentRevision } : {}), ...(e.problems ? { problems: e.problems } : {}) }, status);
 }
 
@@ -143,6 +144,11 @@ async function handleTimelineApi(req, res, p, u, id) {
       restorable: { a: sa.restorable, b: sb.restorable }
     });
   }
+  const annotationsBase = `/api/projects/${id}/annotations`;
+  if (p === annotationsBase && req.method === 'GET') return json(res, await listAnnotations(id));
+  if (p === annotationsBase && req.method === 'POST') return json(res, await addAnnotation(id, await readBody(req)));
+  const resolveMatch = p.match(new RegExp(`^${annotationsBase}/([^/]+)/resolve$`));
+  if (resolveMatch && req.method === 'POST') return json(res, await resolveAnnotation(id, resolveMatch[1], await readBody(req)));
   return json(res, { error: 'method not allowed', path: p }, 405);
 }
 
@@ -221,7 +227,7 @@ export async function startWorkbench() {
         return json(res, { ok: true, plan, savedTo });
       }
 
-      const tl = p.match(/^\/api\/projects\/([^/]+)\/(timeline|proxy|versions|restore|compare|revision|scene)$/);
+      const tl = p.match(/^\/api\/projects\/([^/]+)\/(timeline|proxy|versions|restore|compare|revision|scene|annotations(?:\/[^/]+\/resolve)?)$/);
       if (tl) {
         try { return await handleTimelineApi(req, res, p, u, tl[1]); }
         catch (e) { log('workbench', p, e.message); return failJson(res, e); }

@@ -161,3 +161,8 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .live-time{font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px;min-width:120px}
 .live-shots{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
 .live-shots .pill{cursor:default}
+
+/* v0.10 time-pinned annotations */
+.tl-mark{position:absolute;top:0;bottom:0;width:3px;margin-left:-1px;background:#7fd1ff;z-index:4;cursor:pointer;border-radius:2px}
+.tl-mark.resolved{opacity:.35}
+.tl-mark.wontfix{background:#777;opacity:.4}

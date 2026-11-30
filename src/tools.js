@@ -44,6 +44,7 @@ import { verifyRender, readVerify } from './verify.js';
 import { lintProject } from './lint.js';
 import { readTimeline, editTimeline } from './timeline.js';
 import { checkTextLayout } from './layout.js';
+import { addAnnotation, listAnnotations, resolveAnnotation } from './annotations.js';
 import { breakdownReference } from './video.js';
 import { estimateBudget } from './budget.js';
 import { execFile } from 'node:child_process';
@@ -184,7 +185,7 @@ const STANDALONE_TOOLS = new Map([
 const WRITE_TOOLS = new Set([
   'project.create', 'project.fork',
   'plan.storyboard', 'plan.propose', 'plan.apply',
-  'spec.set', 'spec.timeline',
+  'spec.set', 'spec.timeline', 'feedback.annotate', 'feedback.resolve',
   'scene.build', 'scene.patch',
   'render.start',
   'qa.report',
@@ -878,6 +879,21 @@ export async function registerTools(server) {
     description: 'Licensing/provenance manifest for a revision: styles, licenses, upstream, fonts, generation method.',
     inputSchema: { projectId: z.string(), revision: z.string().optional() }
   }, wrap(async ({ projectId, revision }) => pack(await buildManifest(projectId, revision, []))));
+
+  defineTool('feedback.annotate', {
+    description: 'Pin a review note to a time in the video. Stored with the shot it falls in and the revision it was written against. Does not create a revision.',
+    inputSchema: { projectId: z.string(), t: z.number(), text: z.string(), author: z.string().optional() }
+  }, wrap(async (a) => pack(withNext(a.projectId, await addAnnotation(a.projectId, a)))));
+
+  defineTool('feedback.annotations', {
+    description: 'List time-pinned review notes with status counts; notes from an older revision are flagged stale.',
+    inputSchema: { projectId: z.string(), status: z.enum(['open', 'resolved', 'wontfix']).optional() }
+  }, wrap(async ({ projectId, status }) => pack(withNext(projectId, await listAnnotations(projectId, { status: status || null })))));
+
+  defineTool('feedback.resolve', {
+    description: 'Mark a time-pinned note as resolved or wontfix, with the resolution that was applied.',
+    inputSchema: { projectId: z.string(), id: z.string(), status: z.enum(['resolved', 'wontfix']).optional(), resolution: z.string().optional() }
+  }, wrap(async ({ projectId, id, status, resolution }) => pack(withNext(projectId, await resolveAnnotation(projectId, id, { status: status || 'resolved', resolution: resolution || '' })))));
 
   defineTool('feedback.note', {
     description: 'Record human taste feedback into history/decisions.md for future iterations.',

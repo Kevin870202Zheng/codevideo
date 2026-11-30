@@ -1,7 +1,7 @@
 const $ = s => document.querySelector(s);
 const main = $('#main');
 let current = null, tab = 'overview', homeMode = 'projects', homeFilter = '全部', homeQuery = '';
-let lastDetail = null, tlSelected = null, tlFrameSeq = 0, tlRevision = null, tlFocusT = null;
+let lastDetail = null, tlSelected = null, tlFrameSeq = 0, tlRevision = null, tlFocusT = null, tlLastT = null;
 const CAMERA_OPTIONS = [['static', '静止'], ['slow-push', '缓慢推进'], ['pull-back', '缓慢拉远'], ['pan-left', '左移'], ['pan-right', '右移']];
 const TRANSITION_OPTIONS = [['polygon', '多边形擦除（默认）'], ['dip', '淡入背景色'], ['wipe-left', '左向擦除'], ['wipe-right', '右向擦除'], ['cut', '硬切（无转场）']];
 let projectsCache = [], methodsCache = [], workflowsCache = [], materialsCache = [], assetsCache = [];
@@ -583,6 +583,7 @@ async function tlShowFrame(t) {
     if (seq !== tlFrameSeq || !$('#tlFrame')) return;
     const f = r.frames[0];
     $('#tlFrame').src = `data:${f.mimeType};base64,${f.data}`;
+    tlLastT = f.t;
     $('#tlFrameInfo').textContent = `t=${f.t.toFixed(2)}s · proxy ${r.width}×${r.height} · 服务端 ${r.ms} ms · 往返 ${Math.round(performance.now() - started)} ms`;
   } catch (e) {
     if ($('#tlFrameInfo')) $('#tlFrameInfo').textContent = '帧预览失败：' + e.message;
@@ -603,9 +604,10 @@ async function tlCommit(body, okMsg) {
 
 async function renderTimelinePane(d, pane) {
   pane.innerHTML = '<div style="color:var(--muted)">读取时间轴…</div>';
-  const [tl, vs] = await Promise.all([
+  const [tl, vs, an] = await Promise.all([
     api(`/api/projects/${current}/timeline`),
-    api(`/api/projects/${current}/versions`)
+    api(`/api/projects/${current}/versions`),
+    api(`/api/projects/${current}/annotations`)
   ]);
   if (tab !== 'timeline' || !pane.isConnected) return;
   const shots = tl.shots;
@@ -624,6 +626,7 @@ async function renderTimelinePane(d, pane) {
       <div class="tl-track" id="tlTrack">
         ${shots.map(s => `<div class="tl-shot ${s.id === tlSelected ? 'sel' : ''}" data-id="${esc(s.id)}" style="left:${pct(s.start)}%;width:${pct(s.end) - pct(s.start)}%"><span>${esc(s.id)} · ${s.duration}s</span></div>`).join('')}
         ${shots.slice(0, -1).map(s => `<div class="tl-handle" data-id="${esc(s.id)}" data-t="${s.end}" style="left:${pct(s.end)}%"></div>`).join('')}
+        ${an.items.map(a => `<div class="tl-mark ${esc(a.status)}" data-t="${a.t}" title="${esc(a.text)}" style="left:${pct(a.t)}%"></div>`).join('')}
         <div class="tl-playhead" id="tlHead" style="left:0%"></div>
       </div>
       <div class="tl-scale"><span>0s</span><span>${tl.duration}s</span></div>
@@ -651,6 +654,16 @@ async function renderTimelinePane(d, pane) {
         <div class="notice" style="margin-top:12px">改时长时，后面相邻的镜头整体平移；末镜头吸收余量。总长超过 ${tl.duration}s 会被拒绝，需要先改规格时长。</div>`
         : '<div style="color:var(--muted)">尚未生成分镜。先用 plan / scene 生成。</div>'}
       </div>
+    </div>
+    <div class="card">
+      <h2>批注（钉在时间点上；不产生新版本）</h2>
+      <div class="row" style="margin-bottom:10px">
+        <input id="anText" placeholder="${tlLastT == null ? '先点击轨道查看一帧' : '在 ' + tlLastT.toFixed(2) + ' s 写批注…'}" style="flex:1;min-width:320px" ${tlLastT == null ? 'disabled' : ''}>
+        <button id="anAdd" ${tlLastT == null ? 'disabled' : ''}>在当前帧添加</button>
+      </div>
+      <table><thead><tr><th>时间</th><th>镜头</th><th>批注</th><th>版本</th><th>状态</th><th></th></tr></thead><tbody>
+        ${an.items.map(a => `<tr data-t="${a.t}"><td>${a.t.toFixed(2)}s</td><td>${esc(a.shotId || '-')}</td><td>${esc(a.text)}${a.resolution ? `<div style="color:var(--muted);font-size:11px">→ ${esc(a.resolution)}</div>` : ''}</td><td>${esc(a.revision)}${a.stale ? ' <span class="pill warn">旧版本</span>' : ''}</td><td><span class="pill ${a.status === 'open' ? 'warn' : 'ok'}">${esc(a.status)}</span></td><td>${a.status === 'open' ? `<button class="ghost an-resolve" data-id="${esc(a.id)}">解决</button> <button class="ghost an-wontfix" data-id="${esc(a.id)}">不做</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6">暂无批注。点击轨道看一帧，再写下意见。</td></tr>'}
+      </tbody></table>
     </div>
     <div class="card">
       <h2>版本（每次改动都是快照；恢复 = 新版本，历史不删）</h2>
@@ -739,6 +752,31 @@ async function renderTimelinePane(d, pane) {
   tlFocusT = null;
   pane.querySelector('#tlHead').style.left = pct(focusT) + '%';
   tlShowFrame(focusT);
+
+  const addBtn = pane.querySelector('#anAdd');
+  if (addBtn) addBtn.onclick = async () => {
+    const text = pane.querySelector('#anText').value.trim();
+    if (!text) { toast('批注不能为空'); return; }
+    try {
+      const r = await api(`/api/projects/${current}/annotations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t: tlLastT, text, author: 'reviewer' }) });
+      if (r.ok === false) { toast(r.message); return; }
+      toast(`批注已记录 @ ${r.annotation.t.toFixed(2)}s`);
+      await renderTimelinePane(d, pane);
+    } catch (e) { toast(e.message); }
+  };
+  pane.querySelectorAll('.an-resolve, .an-wontfix').forEach(btn => btn.onclick = async () => {
+    const wontfix = btn.classList.contains('an-wontfix');
+    const resolution = wontfix ? '' : (window.prompt('怎么处理的？（可留空）', '') || '');
+    try {
+      await api(`/api/projects/${current}/annotations/${encodeURIComponent(btn.dataset.id)}/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: wontfix ? 'wontfix' : 'resolved', resolution }) });
+      await renderTimelinePane(d, pane);
+    } catch (e) { toast(e.message); }
+  });
+  pane.querySelectorAll('.tl-mark').forEach(m => m.onclick = ev => {
+    ev.stopPropagation();
+    tlFocusT = Number(m.dataset.t);
+    tlShowFrame(tlFocusT);
+  });
 
   pane.querySelectorAll('.tl-restore').forEach(btn => btn.onclick = async () => {
     const rev = btn.dataset.rev;
