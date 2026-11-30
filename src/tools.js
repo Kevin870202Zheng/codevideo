@@ -603,7 +603,7 @@ export async function registerTools(server) {
         endAt: z.number().optional(),
         text: z.string().optional(),
         caption: z.string().optional(),
-        camera: z.string().optional()
+        camera: z.enum(['static', 'slow-push', 'pull-back', 'pan-left', 'pan-right']).optional()
       })).optional(),
       order: z.array(z.string()).optional(),
       note: z.string().optional()

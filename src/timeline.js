@@ -1,5 +1,5 @@
 import { getProject, saveSpec, nextRevision } from './store.js';
-import { assertValidSpec } from './schema.js';
+import { assertValidSpec, CAMERA_MOVES } from './schema.js';
 
 // Timeline domain service. The workbench (drag, duration, text) and the MCP
 // `spec` tool (timeline action) both go through here, so there is one write path
@@ -94,7 +94,10 @@ export async function editTimeline(projectId, { edits = [], order = null, note =
     const cur = next[e.shotId];
     if (e.text !== undefined) cur.text = String(e.text);
     if (e.caption !== undefined) cur.caption = String(e.caption);
-    if (e.camera !== undefined) cur.camera = String(e.camera);
+    if (e.camera !== undefined) {
+      if (!CAMERA_MOVES.includes(String(e.camera))) throw fail('TIMELINE_INVALID', `${e.shotId}: camera must be one of ${CAMERA_MOVES.join(', ')}`);
+      cur.camera = String(e.camera);
+    }
 
     if (e.duration !== undefined) {
       const d = Number(e.duration);

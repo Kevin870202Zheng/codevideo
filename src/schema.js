@@ -4,6 +4,10 @@ const looseObject = z.object({}).passthrough();
 
 export const SPEC_SCHEMA_VERSION = 1;
 
+// Shot camera moves the template renderer applies to a shot's content (not the
+// background or HUD). Other strings are kept for compatibility and render as static.
+export const CAMERA_MOVES = ['static', 'slow-push', 'pull-back', 'pan-left', 'pan-right'];
+
 export const specSchema = z.object({
   title: z.string().min(1).optional(),
   brief: z.string().optional(),
@@ -101,6 +105,11 @@ export function validateSpec(spec) {
   }
   if (s.look?.shader && (s.look?.supersample || s.quality === 'high')) {
     warnings.push('WebGL shader + 2× 超采样会显著增加渲染时间。');
+  }
+  for (const [id, shot] of Object.entries(s.shots || {})) {
+    if (shot?.camera && !CAMERA_MOVES.includes(shot.camera)) {
+      warnings.push(`shots.${id}.camera "${shot.camera}" is not a template camera move; it renders as static. Use one of: ${CAMERA_MOVES.join(', ')}.`);
+    }
   }
   if (s.sceneMode === 'custom' && !(s.constraints?.forbid || []).includes('Math.random')) {
     warnings.push('custom 场景未在 constraints.forbid 列出 Math.random。');

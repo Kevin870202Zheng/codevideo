@@ -57,14 +57,14 @@ export function compileScene(spec, { style = null, width = 1920, height = 1080 }
       start, end,
       text: String(s.text ?? s.action ?? spec.title ?? ''),
       caption: String(s.caption ?? ''),
-      camera: String(s.camera ?? 'slow-push'),
+      camera: String(s.camera ?? 'static'),
       emphasis: String(s.emphasis ?? ''),
       sides: 3 + (i % 6),
       colorIndex: (i + 1) % palette.length
     };
   });
   if (!shots.length) {
-    shots.push({ id: 's01', start: 0, end: duration, text: spec.title || 'Code Video', caption: '', camera: 'slow-push', emphasis: '', sides: 6, colorIndex: 1 });
+    shots.push({ id: 's01', start: 0, end: duration, text: spec.title || 'Code Video', caption: '', camera: 'static', emphasis: '', sides: 6, colorIndex: 1 });
   }
 
   const lines = [];
@@ -119,6 +119,7 @@ export function compileScene(spec, { style = null, width = 1920, height = 1080 }
   lines.push('  if(shot.caption){ctx.font=font(Math.round(H*0.03),400);ctx.fillStyle=rgba(P[1],0.65);ctx.textAlign="center";ctx.fillText(shot.caption,W*0.5,H*(1-INSET/100)-H*0.04);}');
   lines.push('}');
   lines.push('function transition(shot,p,next,t){var w=clamp((p-0.82)/0.18,0,1);if(w<=0)return;var e=ease(w);ctx.fillStyle=rgba(P[0],e*0.85);ctx.fillRect(0,0,W,H);if(next){var r=Math.min(W,H)*(0.05+0.35*e);polygon(W*0.5,H*0.47,r,next.sides,t*0.2,rgba(P[next.colorIndex],(1-e)*0.4),rgba(P[next.colorIndex],1-e));}}');
+  lines.push('function cameraFor(kind,p){var z=1,dx=0;if(kind==="slow-push")z=1+0.06*p;else if(kind==="pull-back")z=1.06-0.06*p;else if(kind==="pan-left")dx=-0.04*W*p;else if(kind==="pan-right")dx=0.04*W*p;return {z:z,dx:dx};}');
   lines.push('function hud(t){var w=W*clamp(t/DUR,0,1);ctx.fillStyle=rgba(P[1],0.25);ctx.fillRect(0,0,w,3);}');
   lines.push('function overlayMethod(t){');
   lines.push('  if(HOOK&&HOOK.text&&t<Number(HOOK.by||3)){');
@@ -139,7 +140,7 @@ export function compileScene(spec, { style = null, width = 1920, height = 1080 }
     lines.push('}');
   }
   lines.push('var DRAW={' + shots.map((s, i) => JSON.stringify(s.id) + ':draw_' + s.id).join(',') + '};');
-  lines.push('window.renderAt=function(t){t=clamp(t,0,DUR);background(t);var idx=0;for(var i=0;i<SHOTS.length;i++){if(t>=SHOTS[i].start&&t<SHOTS[i].end){idx=i;break;}}var s=SHOTS[idx];var p=seg(t,s.start,s.end);try{(DRAW[s.id]||core)(ctx,p,t);}catch(err){ctx.fillStyle=rgba(P[1],0.7);ctx.font=font(24,400);ctx.fillText("scene error: "+err.message,W*0.5,H*0.9);}overlayMethod(t);hud(t);};');
+  lines.push('window.renderAt=function(t){t=clamp(t,0,DUR);background(t);var idx=0;for(var i=0;i<SHOTS.length;i++){if(t>=SHOTS[i].start&&t<SHOTS[i].end){idx=i;break;}}var s=SHOTS[idx];var p=seg(t,s.start,s.end);var cm=cameraFor(s.camera,p);ctx.save();ctx.translate(W*0.5,H*0.5);ctx.scale(cm.z,cm.z);ctx.translate(-W*0.5+cm.dx,-H*0.5);try{(DRAW[s.id]||core)(ctx,p,t);}catch(err){ctx.fillStyle=rgba(P[1],0.7);ctx.font=font(24,400);ctx.fillText("scene error: "+err.message,W*0.5,H*0.9);}ctx.restore();overlayMethod(t);hud(t);};');
   lines.push('window.__audioEvents=' + json(compileAudioEvents(spec)) + ';');
   lines.push('window.__ready=true;');
   lines.push('window.__sceneMeta=' + json({ title: spec.title, duration, fps, bpm, palette, shots: shots.map(s => ({ id: s.id, start: s.start, end: s.end })) }) + ';');

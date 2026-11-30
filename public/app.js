@@ -2,6 +2,7 @@ const $ = s => document.querySelector(s);
 const main = $('#main');
 let current = null, tab = 'overview', homeMode = 'projects', homeFilter = '全部', homeQuery = '';
 let lastDetail = null, tlSelected = null, tlFrameSeq = 0, tlRevision = null, tlFocusT = null;
+const CAMERA_OPTIONS = [['static', '静止'], ['slow-push', '缓慢推进'], ['pull-back', '缓慢拉远'], ['pan-left', '左移'], ['pan-right', '右移']];
 let projectsCache = [], methodsCache = [], workflowsCache = [], materialsCache = [], assetsCache = [];
 
 async function api(p, opts) {
@@ -305,6 +306,7 @@ function renderShell(d) {
         <h1>${esc(d.project.title)}</h1>
         <span class="badge ${cls}">${esc(stage)}</span>
         <span class="badge">${esc(d.project.revision)}</span>
+        <span id="newRev"></span>
         <span class="badge ok">QA ${qa.score ?? '—'}</span>
         <span style="color:var(--dim);font-size:11px">${esc(d.project.id)}</span>
       </div>
@@ -532,7 +534,7 @@ async function renderTimelinePane(d, pane) {
         <h2>镜头 ${esc(sel.id)} · ${sel.start}s–${sel.end}s</h2>
         <label>时长（秒）<input id="tlDur" type="number" step="0.1" min="0.2" value="${sel.duration}" ${idx === shots.length - 1 ? 'disabled' : ''}></label>
         ${idx === shots.length - 1 ? '<div style="color:var(--dim);font-size:11px">末镜头时长 = 总时长 − 前面的镜头；要改请调前面的镜头或规格时长。</div>' : ''}
-        <label>镜头运动<input id="tlCam" value="${esc(sel.camera)}"></label>
+        <label>镜头运动<select id="tlCam">${CAMERA_OPTIONS.map(([v, label]) => `<option value="${v}" ${sel.camera === v ? 'selected' : ''}>${label}</option>`).join('')}${CAMERA_OPTIONS.some(([v]) => v === sel.camera) ? '' : `<option value="static" selected>旧值「${esc(sel.camera)}」→ 静止</option>`}</select></label>
         <label>文字<input id="tlText" value="${esc(sel.text)}"></label>
         <label>字幕<input id="tlCap" value="${esc(sel.caption)}"></label>
         <div class="row" style="margin-top:10px"><button id="tlApply">应用</button>
@@ -656,6 +658,30 @@ async function renderTimelinePane(d, pane) {
     } catch (e) { out.innerHTML = `<span style="color:#ff8a8a">${esc(e.message)}</span>`; }
   };
 }
+
+// Live refresh: Agents write through the same API, so the open project can change
+// under the reviewer. Re-render when it is safe; otherwise offer a manual refresh.
+let lastSeenRevision = null;
+async function pollRevision() {
+  if (!current || !lastDetail) return;
+  try {
+    const r = await api(`/api/projects/${current}/revision`);
+    if (r.revision === lastDetail.project.revision) { $('#newRev') && ($('#newRev').innerHTML = ''); return; }
+    if (r.revision === lastSeenRevision && document.activeElement?.closest?.('#pane')) return;
+    lastSeenRevision = r.revision;
+    const pane = $('#pane');
+    const editing = pane && document.activeElement && document.activeElement.closest('#pane') &&
+      ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
+    if (editing) {
+      if ($('#newRev')) $('#newRev').innerHTML = `<button class="ghost" id="reloadRev">有新版本 ${esc(r.revision)} · 刷新</button>`;
+      const b = $('#reloadRev'); if (b) b.onclick = loadAll;
+      return;
+    }
+    await loadAll();
+    toast(`已更新到 ${r.revision}`);
+  } catch { /* transient; try again next tick */ }
+}
+setInterval(pollRevision, 3000);
 
 async function loadAll() {
   await loadProjects();

@@ -100,6 +100,10 @@ async function handleTimelineApi(req, res, p, u, id) {
     const frames = await renderStills(id, times, { ...size, save: false });
     return json(res, { ok: true, revision: meta.revision, width: size.width, height: size.height, ms: Date.now() - started, frames: frames.map(f => ({ t: f.t, data: f.data, mimeType: f.mimeType })) });
   }
+  if (p === `/api/projects/${id}/revision` && req.method === 'GET') {
+    const meta = await getProject(id);
+    return json(res, { projectId: id, revision: meta.revision, stage: meta.stage, updatedAt: meta.updatedAt });
+  }
   if (p === `/api/projects/${id}/versions` && req.method === 'GET') return json(res, await listVersions(id));
   if (p === `/api/projects/${id}/restore` && req.method === 'POST') {
     const body = await readBody(req);
@@ -206,7 +210,7 @@ export async function startWorkbench() {
         return json(res, { ok: true, plan, savedTo });
       }
 
-      const tl = p.match(/^\/api\/projects\/([^/]+)\/(timeline|proxy|versions|restore|compare)$/);
+      const tl = p.match(/^\/api\/projects\/([^/]+)\/(timeline|proxy|versions|restore|compare|revision)$/);
       if (tl) {
         try { return await handleTimelineApi(req, res, p, u, tl[1]); }
         catch (e) { log('workbench', p, e.message); return failJson(res, e); }
