@@ -97,6 +97,24 @@ export function compileScore(score = {}, duration = 30, bpm = 100) {
       }
       if (has('sub')) push(cs, 'bass', bar * 1.6, 0.19 + 0.04 * energy, { freq: freq(bassChord.root) });
       if (has('counter')) push(cs + bar, 'pad', bar, 0.05, { freq: freq(chord.notes[1] + 12), pan: 0.5 });
+      // Ambience: continuous beds for rain / traffic / wind. Long events with
+      // slow envelopes; synthWav renders them as filtered, seeded noise beds.
+      if (has('ambient') || has('rain') || has('traffic')) {
+        const ambDur = Math.min(ce - cs, bar * 2);
+        if (has('ambient') || has('rain')) {
+          push(cs, 'ambient', ambDur, Number(score.ambience?.rain ?? 0.16), {
+            kind: 'rain', freq: 900, freq2: 180, pan: -0.35, ph: rnd() * 6.28
+          });
+        }
+        if (has('ambient') || has('traffic')) {
+          push(cs, 'ambient', ambDur, Number(score.ambience?.traffic ?? 0.12), {
+            kind: 'traffic', freq: 220, freq2: 90, pan: 0.35, ph: rnd() * 6.28
+          });
+        }
+      }
+      if (has('wind')) push(cs, 'ambient', Math.min(ce - cs, bar * 2), Number(score.ambience?.wind ?? 0.1), {
+        kind: 'wind', freq: 400, freq2: 120, pan: 0, ph: rnd() * 6.28
+      });
 
       const beatCount = Math.max(1, Math.floor((ce - cs) / beat));
       for (let b = 0; b < beatCount; b++) {

@@ -1,7 +1,7 @@
 const $ = s => document.querySelector(s);
 const main = $('#main');
 let current = null, tab = 'overview', homeMode = 'projects', homeFilter = '全部', homeQuery = '';
-let projectsCache = [];
+let projectsCache = [], methodsCache = [], workflowsCache = [], materialsCache = [], assetsCache = [];
 
 async function api(p, opts) {
   const r = await fetch(p, opts);
@@ -64,6 +64,26 @@ async function loadStyles() {
   });
 }
 
+async function loadMethods() {
+  const r = await api('/api/methods');
+  methodsCache = r.methods || [];
+}
+
+async function loadWorkflows() {
+  const r = await api('/api/workflows');
+  workflowsCache = r.workflows || [];
+}
+
+async function loadMaterials() {
+  const r = await api('/api/materials');
+  materialsCache = r.materials || [];
+}
+
+async function loadAssets() {
+  const r = await api('/api/assets');
+  assetsCache = r.assets || [];
+}
+
 async function loadDetail() {
   if (!current) return null;
   return api(`/api/projects/${current}/detail`);
@@ -73,7 +93,9 @@ async function loadDetail() {
 const TOOLS = [
   { n: 'project.create', d: '一句话立项：画幅、时长、BPM、风格与音频', p: '为我的品牌做一支 30 秒 16:9 产品发布片，深色影院感 + 金色数据视觉。' },
   { n: 'reference.extract', d: '从品牌官网抓配色、字体与主题色', p: '提取 https://www.mcmarkets.com/ 的视觉风格，生成 look/score 初稿。' },
-  { n: 'scene.build', d: 'template 或 custom 模式生成确定性场景', p: '用 custom 模式写一个 renderAt(t) 场景，逐帧绘制产品界面。' },
+  { n: 'scene.build', d: 'template / custom / pathtrace 三种场景模式', p: '用 custom 模式写一个 renderAt(t) 场景，逐帧绘制产品界面。' },
+  { n: 'pathtrace.configure', d: '离线路径追踪：spp、seed、去噪、材质', p: '把当前项目改成离线路径追踪渲染，48 spp、固定 seed、WebGPU OIDN；先给我小时级预算。' },
+  { n: 'asset.add', d: '提供参考图 / HDRI / 模型 / 贴图，带来源与许可证', p: '把我给的这张 CC0 HDRI 注册为项目素材，源地址与作者照实记录，然后绑定到环境光。' },
   { n: 'score.set', d: '用和弦与段落写配乐，自动对齐 BPM', p: '给当前项目设置 108 BPM 的 cinematic 配乐，10 个段落逐步增强。' },
   { n: 'director.review', d: '独立导演：证据包 + 九轴评审', p: '对当前 revision 做一次独立导演审阅，输出 ship / one-more-pass。' },
   { n: 'qa.beauty', d: '亮度、对比、饱和度、节拍对齐自检', p: '跑一次审美自检，告诉我哪几项需要人工复核。' },
@@ -102,6 +124,58 @@ function projectCards() {
   }).join('');
 }
 
+function renderMaterials() {
+  if (!materialsCache.length) return '<div class="empty" style="margin-top:30px">正在加载材质库…</div>';
+  return `<div class="gallery-head"><div><h1 style="font-size:18px">程序化材质配方</h1><div class="sub">OpenPBR / MaterialX 子集 · 皮肤 / 织物 / 湿沥青 · 应用到当前项目后写入 spec.materials</div></div></div>
+    <div class="cards">${materialsCache.map(m => `<div class="pcard" data-material="${m.id}">
+      <div class="meta"><div class="ttl">${esc(m.name)} <span class="pill">${esc(m.category)}</span></div>
+        <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(m.intent)}</div>
+        <div style="font-size:11px;color:var(--dim);margin-top:8px">检查：${esc((m.checks || []).join('；'))}</div>
+        <div class="line"><span>${esc(m.id)} · ${esc(m.model)}</span><button class="apply-material" data-id="${m.id}" style="margin-left:auto;padding:5px 10px;font-size:11px">应用</button></div>
+      </div></div>`).join('')}</div>`;
+}
+
+function renderAssets() {
+  if (!assetsCache.length) return '<div class="empty" style="margin-top:30px">还没有注册素材。让智能体调用 asset.add 上传参考图 / HDRI / 模型，并声明来源与许可证。</div>';
+  const tier = a => a.usageRights?.tier || 'unknown';
+  return `<div class="gallery-head"><div><h1 style="font-size:18px">参考与生产素材</h1><div class="sub">来源 / 许可证 / SHA-256 全程可审计 · 受限许可禁止绑定渲染</div></div></div>
+    <div class="cards">${assetsCache.map(a => `<div class="pcard">
+      <div class="meta"><div class="ttl">${esc(a.name)} <span class="pill">${esc(a.kind)}</span> <span class="pill" style="margin-left:4px">${esc(tier(a))}</span></div>
+        <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(a.license)} · ${esc(a.author)}</div>
+        <div style="font-size:11px;color:var(--dim);margin-top:8px">${esc(a.source)}</div>
+        <div class="line"><span>${esc(a.id)} · ${a.bytes} B · ${esc(a.sha256.slice(0, 12))}</span><span style="margin-left:auto">${a.bound ? '已绑定 ' + esc(a.bound.target) : '未绑定'}</span></div>
+      </div></div>`).join('')}</div>`;
+}
+
+function renderWorkflows() {
+  if (!workflowsCache.length) return '<div class="empty" style="margin-top:30px">正在加载工作流…</div>';
+  return `<div class="gallery-head"><div><h1 style="font-size:18px">可复用工作流</h1><div class="sub">按意图选择流程，智能体负责创意裁决，服务器负责机械步骤 · 人工闸门保持可编辑</div></div></div>
+    <div class="cards">${workflowsCache.map(w => `<div class="pcard" data-workflow="${w.id}">
+      <div class="meta"><div class="ttl">${esc(w.name)} <span class="pill ${w.published ? 'ok' : ''}">${w.published ? '已发布' : '内置'}</span></div>
+        <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(w.description)}</div>
+        <div style="font-size:11px;color:var(--dim);margin-top:8px">步骤：${(w.steps || []).map(s => esc(s.tool)).join(' → ')}</div>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <input class="wf-title" placeholder="片名" style="flex:1">
+          <input class="wf-brief" placeholder="一句话 brief" style="flex:2">
+          <button class="run-workflow" data-id="${w.id}" style="padding:6px 12px;font-size:12px">运行</button>
+        </div>
+      </div></div>`).join('')}</div>
+    <div class="card" id="wfStatus" style="margin-top:16px;display:none"><h2>运行状态</h2><pre id="wfStatusText">等待中…</pre></div>`;
+}
+
+function renderMethods() {
+  if (!methodsCache.length) return '<div class="empty" style="margin-top:30px">正在加载方法库…</div>';
+  const cats = [...new Set(methodsCache.map(m => m.category))];
+  return `<div class="gallery-head"><div><h1 style="font-size:18px">可复用创意方法</h1><div class="sub">每个方法都有输入、步骤、可测检查与性能预算 · 绑定到项目后由智能体调用</div></div>
+    <div class="cats">${cats.map(c => `<button data-mcat="${c}">${c}</button>`).join('')}</div></div>
+    <div class="cards">${methodsCache.map(m => `<div class="pcard" data-method="${m.id}" data-cat="${m.category}">
+      <div class="meta"><div class="ttl">${esc(m.name)} <span class="pill">${esc(m.category)}</span></div>
+        <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(m.intent)}</div>
+        <div style="font-size:11px;color:var(--dim);margin-top:8px">检查：${esc((m.checks || []).join('；'))}</div>
+        <div class="line"><span>${esc(m.id)}</span><button class="ghost apply-method" data-id="${m.id}" style="margin-left:auto;padding:5px 10px;font-size:11px">应用</button></div>
+      </div></div>`).join('')}</div>`;
+}
+
 function renderHome() {
   main.innerHTML = `<div class="wrap">
     <div class="hero">
@@ -109,6 +183,10 @@ function renderHome() {
       <div class="sub">用代码渲染确定性视频 · MCP 驱动 · 本地出片 · 人工批准交付</div>
       <div class="segment">
         <button data-mode="projects" class="${homeMode === 'projects' ? 'active' : ''}">项目</button>
+        <button data-mode="methods" class="${homeMode === 'methods' ? 'active' : ''}">方法</button>
+        <button data-mode="materials" class="${homeMode === 'materials' ? 'active' : ''}">材质</button>
+        <button data-mode="assets" class="${homeMode === 'assets' ? 'active' : ''}">素材</button>
+        <button data-mode="workflows" class="${homeMode === 'workflows' ? 'active' : ''}">工作流</button>
         <button data-mode="tools" class="${homeMode === 'tools' ? 'active' : ''}">工具</button>
       </div>
     </div>
@@ -129,7 +207,7 @@ function renderHome() {
     ${homeMode === 'tools' ? `
       <div class="gallery-head"><div><h1 style="font-size:18px">MCP 工具箱</h1><div class="sub">点卡片复制一段可直接交给智能体的提示词</div></div></div>
       <div class="toolgrid">${TOOLS.map(t => `<div class="tool" data-p="${esc(t.p)}"><div class="ti">✦</div><div class="tn">${esc(t.n)}</div><div class="td">${esc(t.d)}</div></div>`).join('')}</div>
-    ` : `
+    ` : homeMode === 'methods' ? renderMethods() : homeMode === 'materials' ? renderMaterials() : homeMode === 'assets' ? renderAssets() : homeMode === 'workflows' ? renderWorkflows() : `
       <div class="gallery-head">
         <div class="cats">${['全部', '品牌片', '产品讲解', '实验短片', '竖版'].map(f => `<button data-f="${f}" class="${homeFilter === f ? 'active' : ''}">${f}</button>`).join('')}</div>
         <input class="search" id="homeSearch" placeholder="搜索项目" value="${esc(homeQuery)}">
@@ -138,15 +216,70 @@ function renderHome() {
     `}
   </div>`;
 
-  main.querySelectorAll('.segment button').forEach(b => b.onclick = () => { homeMode = b.dataset.mode; renderHome(); });
+  main.querySelectorAll('.segment button').forEach(b => b.onclick = () => {
+    homeMode = b.dataset.mode;
+    if (homeMode !== 'methods' && homeMode !== 'materials' && homeMode !== 'assets' && homeMode !== 'workflows') current = null;
+    renderHome();
+  });
   main.querySelectorAll('.cats button').forEach(b => b.onclick = () => { homeFilter = b.dataset.f; renderHome(); });
+  main.querySelectorAll('[data-mcat]').forEach(b => b.onclick = () => {
+    const cat = b.dataset.mcat;
+    main.querySelectorAll('.pcard[data-method]').forEach(c => { c.style.display = !cat || c.dataset.cat === cat ? '' : 'none'; });
+  });
+  main.querySelectorAll('.apply-method').forEach(b => b.onclick = async (e) => {
+    e.stopPropagation();
+    if (!current) { toast('先在侧栏选择项目，再应用方法'); return; }
+    try {
+      const r = await api(`/api/projects/${current}/methods/apply`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ methodId: b.dataset.id, options: {} })
+      });
+      toast(`已应用 ${r.method?.name || b.dataset.id} · ${r.revision}`);
+      await loadMethods(); await loadAll();
+    } catch (err) { toast('应用失败：' + err.message); }
+  });
+  main.querySelectorAll('.apply-material').forEach(b => b.onclick = async (e) => {
+    e.stopPropagation();
+    if (!current) { toast('先在侧栏选择项目，再应用材质'); return; }
+    try {
+      const r = await api(`/api/projects/${current}/materials/apply`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ materialId: b.dataset.id, options: {} })
+      });
+      toast(`已应用 ${r.material?.name || b.dataset.id} · ${r.revision}`);
+      await loadAll();
+    } catch (err) { toast('应用失败：' + err.message); }
+  });
+  main.querySelectorAll('.run-workflow').forEach(b => b.onclick = async () => {
+    const card = b.closest('.pcard');
+    const title = card.querySelector('.wf-title').value.trim() || b.dataset.id;
+    const brief = card.querySelector('.wf-brief').value.trim() || title;
+    const box = $('#wfStatus'); const text = $('#wfStatusText');
+    if (box) box.style.display = '';
+    if (text) text.textContent = '启动中…';
+    try {
+      const r = await api('/api/workflows/run', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workflowId: b.dataset.id, inputs: { title, brief, duration: 20, profile: { fps: 30, resolution: '720p' } } })
+      });
+      if (text) text.textContent = `jobId: ${r.job.jobId}\nprojectId: ${r.job.projectId}\nstatus: ${r.job.status}`;
+      toast('工作流已启动：' + r.job.jobId);
+      const poll = setInterval(async () => {
+        try {
+          const s = await api('/api/workflows/status?jobId=' + encodeURIComponent(r.job.jobId));
+          if (text) text.textContent = JSON.stringify(s.job, null, 2);
+          if (s.job.status === 'done' || s.job.status === 'failed' || s.job.status === 'waiting-human') clearInterval(poll);
+        } catch { clearInterval(poll); }
+      }, 2000);
+    } catch (err) { toast('启动失败：' + err.message); if (text) text.textContent = err.message; }
+  });
   const hs = $('#homeSearch');
   if (hs) hs.oninput = () => {
     homeQuery = hs.value;
     $('#cards').innerHTML = projectCards();
     $('#cards').querySelectorAll('.pcard').forEach(c => c.onclick = () => { current = c.dataset.id; tab = 'overview'; loadAll(); });
   };
-  main.querySelectorAll('.pcard').forEach(c => c.onclick = () => { current = c.dataset.id; tab = 'overview'; loadAll(); });
+  main.querySelectorAll('.pcard[data-id]').forEach(c => c.onclick = () => { current = c.dataset.id; tab = 'overview'; loadAll(); });
   main.querySelectorAll('.quick .chip').forEach(c => c.onclick = () => { $('#briefBox').value = c.dataset.q; $('#briefBox').focus(); });
   main.querySelectorAll('.tool').forEach(c => c.onclick = () => { copy(c.dataset.p); toast('已复制提示词到剪贴板'); });
   const send = $('#sendBrief');
@@ -176,7 +309,7 @@ function renderShell(d) {
       </div>
       <div class="notice">这是人工审阅界面。机器只证明“没坏”；好不好看需要你亲眼看、亲耳听。导出必须点击下方批准。</div>
       <div class="tabs">
-        ${['overview', 'shots', 'spec', 'qa', 'director', 'history'].map(t => `<div class="tab ${tab === t ? 'active' : ''}" data-tab="${t}">${{ overview: '概览', shots: '分镜', spec: '规格源码', qa: 'QA 与成片', director: '导演审阅', history: '决策记录' }[t]}</div>`).join('')}
+        ${['overview', 'plan', 'shots', 'spec', 'qa', 'director', 'history'].map(t => `<div class="tab ${tab === t ? 'active' : ''}" data-tab="${t}">${{ overview: '概览', plan: '创作计划', shots: '分镜', spec: '规格源码', qa: 'QA 与成片', director: '导演审阅', history: '决策记录' }[t]}</div>`).join('')}
       </div>
       <div id="pane"></div>
     </div>`;
@@ -202,6 +335,11 @@ function renderPane(d) {
         ? `<div class="stills">${d.stills.map(x => `<img src="/api/projects/${current}/file?path=${encodeURIComponent(x.path)}" alt="${esc(x.name)}">`).join('')}</div>`
         : `<img class="contact" src="/api/projects/${current}/file?path=renders/${d.project.revision}/contact.png" onerror="this.style.display='none'">`}</div>
     </div><div>
+      <div class="card"><h2>预算</h2><pre>${esc(JSON.stringify({
+        seconds: d.budget?.seconds, range: d.budget?.range, frames: d.budget?.frames,
+        resolution: d.budget?.resolution, methods: d.budget?.methodCount,
+        breakdown: d.budget?.breakdown, note: d.budget?.note
+      }, null, 2))}</pre></div>
       <div class="card"><h2>最新 QA</h2><div class="row" style="margin-bottom:10px"><div class="score-big">${d.qa?.score ?? '—'}</div><span class="badge ${d.qa?.status === 'pass' ? 'ok' : 'warn'}">${esc(d.qa?.status || '暂无')}</span></div><pre>${esc(JSON.stringify(d.qa ? {
         blackFrames: d.qa.blackFrames?.length, freezeFrames: d.qa.freezeFrames?.length,
         lufs: d.qa.lufs, determinism: d.qa.determinism?.ok, notVerified: d.qa.notVerified
@@ -218,6 +356,52 @@ function renderPane(d) {
       $('#approveOut').innerHTML = `批准令牌：<code>${esc(r.approvalToken)}</code><br>把它交给你的智能体，用于 <code>deliver.export</code>。`;
       copy(r.approvalToken);
       toast('批准令牌已复制');
+    };
+  } else if (tab === 'plan') {
+    const p = d.plan;
+    pane.innerHTML = `<div class="card"><h2>创作计划（brief → 方法序列 → 检查项）</h2>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+        <input id="planBrief" placeholder="输入或改写 brief，如：30 秒产品发布片，前三秒给出承诺…" value="${esc(d.spec?.brief || '')}" style="flex:1;min-width:320px">
+        <button id="proposePlan" class="ghost">生成计划</button>
+      </div>
+      ${p ? `<div class="row"><span class="badge ${p.status === 'applied' ? 'ok' : 'warn'}">${esc(p.status)}</span><span class="badge">${esc(p.selected)}</span><span class="badge">${esc(p.workflowId)}</span></div>
+        <div class="kv" style="margin-top:12px">
+          <div class="k">意图</div><div>${esc(p.intent || '')}</div>
+          <div class="k">benchmark</div><div>${esc(p.benchmark?.id || '')} · ${esc(p.clock || '')}</div>
+          <div class="k">方法</div><div>${(p.methods || []).map(m => esc(m.id)).join(' → ')}</div>
+          <div class="k">时长/画幅</div><div>${p.duration}s · ${esc(p.aspect)} · ${p.budget?.frames || 0} 帧</div>
+        </div>
+        <h2 style="margin-top:16px">三个候选结构</h2>
+        ${(p.structures || []).map(s => `<div style="margin:8px 0;padding:10px;border:1px solid var(--line);border-radius:10px;${s.selected ? 'border-color:#3d7fd6;background:#1d2a3d' : ''}"><b>${esc(s.name)}</b> ${s.selected ? '<span class="pill ok">已选</span>' : ''}<br><span style="color:var(--muted)">${esc(s.logline)}</span></div>`).join('')}
+        <h2 style="margin-top:16px">时间线与检查项</h2>
+        <pre>${esc(JSON.stringify({ timeline: p.timeline, checks: p.checks, gates: p.gates }, null, 2))}</pre>
+        <div class="row"><button id="approvePlan">批准计划并获取 token</button><span id="planToken" style="color:var(--muted);font-size:12px"></span></div>
+        <div class="notice" style="margin-top:10px">批准后把 token 交给智能体，调用 <code>plan.apply(projectId, planId, approvalToken)</code>，再由工作流执行。</div>`
+        : '<div style="color:var(--muted)">尚未生成计划。填一句 brief 后点「生成计划」。</div>'}
+    </div>`;
+    $('#proposePlan').onclick = async () => {
+      const brief = $('#planBrief').value.trim();
+      if (!brief) { toast('先写一句 brief'); return; }
+      try {
+        const r = await api('/api/plan/propose', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectId: current, brief, duration: d.spec?.duration || 30, aspect: d.spec?.aspect || '16:9', cta: d.spec?.cta || '' })
+        });
+        toast('计划已生成：' + r.plan.id);
+        loadAll();
+      } catch (e) { toast('生成失败：' + e.message); }
+    };
+    const ap = $('#approvePlan');
+    if (ap) ap.onclick = async () => {
+      try {
+        const r = await api(`/api/projects/${current}/plan/approve`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ planId: p.id })
+        });
+        $('#planToken').innerHTML = `token: <code>${esc(r.approvalToken)}</code>`;
+        copy(r.approvalToken);
+        toast('计划批准令牌已复制');
+      } catch (e) { toast('批准失败：' + e.message); }
     };
   } else if (tab === 'shots') {
     const rows = (d.spec.shotOrder || []).map(id => {
@@ -246,6 +430,7 @@ function renderPane(d) {
       <div class="card"><h2>抽帧拼图</h2><img class="contact" src="/api/projects/${current}/file?path=renders/${d.project.revision}/contact.png" onerror="this.style.display='none'"></div>
     </div><div><div class="card"><h2>音频波形</h2>${review.waveform ? `<img class="wave" src="/api/projects/${current}/file?path=${encodeURIComponent(review.waveform)}">` : '<div style="color:var(--muted)">渲染后生成</div>'}${review.audio ? `<audio controls src="/api/projects/${current}/file?path=${encodeURIComponent(review.audio)}"></audio>` : ''}</div>
     <div class="card"><h2>QA 报告</h2><pre>${esc(JSON.stringify(d.qa || { status: '暂无' }, null, 2))}</pre></div>
+    <div class="card"><h2>测试矩阵</h2><div class="notice">机器项已测；manual 项需人在真实设备/浏览器复核。</div><pre>${esc(JSON.stringify(d.qa?.matrix || { note: '调用 qa.matrix 生成测试矩阵' }, null, 2))}</pre></div>
     <div class="card"><h2>产物</h2>${d.artifacts.map(a => `<div><a href="/api/projects/${current}/file?path=renders/${d.project.revision}/${encodeURIComponent(a.name)}">${esc(a.name)}</a> · ${a.bytes} B</div>`).join('') || '<span style="color:var(--muted)">无</span>'}</div></div></div>`;
   } else if (tab === 'director') {
     const dr = d.director || { verdict: null, files: [] };
@@ -286,11 +471,15 @@ document.querySelectorAll('.nav-item').forEach(n => n.onclick = () => {
   n.classList.add('active');
   const nav = n.dataset.nav;
   if (nav === 'styles') { $('#styleQuery').focus(); return; }
-  homeMode = nav === 'tools' ? 'tools' : 'projects';
-  current = null; renderHome();
+  homeMode = nav === 'tools' ? 'tools' : nav === 'methods' ? 'methods' : nav === 'materials' ? 'materials' : nav === 'assets' ? 'assets' : nav === 'workflows' ? 'workflows' : 'projects';
+  if (homeMode !== 'methods' && homeMode !== 'materials' && homeMode !== 'assets' && homeMode !== 'workflows') current = null;
+  renderHome();
 });
 $('#promoClose').onclick = () => { $('.promo').style.display = 'none'; $('#app').style.minHeight = '100vh'; };
 api('/api/health').then(h => { $('#health').textContent = `workspace: ${h.workspace}`; });
 loadStyles();
-loadAll();
+loadMethods().then(loadAll).catch(loadAll);
+loadWorkflows().catch(() => {});
+loadMaterials().catch(() => {});
+loadAssets().catch(() => {});
 setInterval(loadProjects, 8000);

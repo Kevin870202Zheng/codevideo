@@ -117,7 +117,7 @@ export async function buildEvidence(projectId, revision = null) {
       beauty: qa.beauty || null
     } : null,
     shots, look: spec.look || null, score: spec.score || null,
-    facts: spec.facts || null,
+    facts: spec.facts || null, plan: spec.plan || null,
     note: 'QA numbers are measured. Axes in the critic verdict are interpreted unless marked MEASURED.'
   };
   await fsp.writeFile(path.join(dir, 'evidence.json'), JSON.stringify(evidence, null, 2), 'utf8');
@@ -134,6 +134,14 @@ export async function buildEvidence(projectId, revision = null) {
     '',
     '## Facts',
     ...(Array.isArray(spec.facts) ? spec.facts.map(f => `- ${typeof f === 'string' ? f : JSON.stringify(f)}`) : ['(No explicit FACTS list; treat every on-screen number as unverified.)']),
+    '',
+    '## Plan / checks',
+    ...(spec.plan ? [
+      `- selected structure: ${spec.plan.selected || ''}`,
+      `- benchmark: ${spec.plan.benchmark?.id || ''}`,
+      `- methods: ${(spec.plan.methods || []).map(m => m.id).join(', ')}`,
+      `- required checks: ${(spec.plan.checks || []).join(', ')}`
+    ] : ['(No approved plan bound to this revision.)']),
     '',
     '## Look / Score',
     `- look: ${spec.look ? JSON.stringify(spec.look) : '(none)'}`,

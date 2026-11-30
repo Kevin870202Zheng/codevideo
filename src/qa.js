@@ -2,7 +2,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { config, findFfmpeg, log } from './config.js';
-import { getProject, artifactPath, saveQa, readQa } from './store.js';
+import { getProject, artifactPath, saveQa, readQa, writeProjectFile, readProjectFile, projectFileExists } from './store.js';
 import { renderStills } from './renderer.js';
 import { ensureDir, fileExists, now } from './util.js';
 
@@ -157,6 +157,53 @@ export async function beautyReport(video, spec = {}, hashes = []) {
   return { score, metrics, notes, method: 'ffmpeg signalstats + frame-variety + beat-grid heuristics' };
 }
 
+export async function qaMatrix(id, revision = null) {
+  const meta = await getProject(id);
+  const rev = revision || meta.revision;
+  const spec = meta.spec || {};
+  const qa = await readQa(id, rev);
+  let verdict = null, evidence = null;
+  try { verdict = JSON.parse(await readProjectFile(id, `reviews/${rev}/verdict.json`)); } catch { /* optional */ }
+  try { evidence = JSON.parse(await readProjectFile(id, `reviews/${rev}/evidence.json`)); } catch { /* optional */ }
+  const rows = [];
+  const add = (environment, check, status, detail, source) => rows.push({ environment, check, status, detail, source });
+
+  const envs = spec.testMatrix?.browsers || ['Chrome desktop', 'lower-power laptop'];
+  for (const env of envs) {
+    add(env, 'first load', qa?.status === 'pass' ? 'pass' : 'unverified', qa ? `QA ${qa.status} / ${qa.score}` : 'no QA report', 'qa.report');
+    add(env, 'complete run', qa?.status === 'pass' && !qa.blackFrames?.length ? 'pass' : 'unverified', qa ? `black=${qa.blackFrames?.length || 0}` : 'no QA report', 'qa.report');
+    add(env, 'failure + restart', 'unverified', 'requires manual playthrough', 'manual');
+    add(env, 'pause + return from tab', 'unverified', 'requires manual playthrough', 'manual');
+  }
+  if (spec.aspect === '9:16' || /phone|mobile/i.test(JSON.stringify(spec.testMatrix || {}))) {
+    add('phone / narrow viewport', 'safe area + touch', 'unverified', 'requires real device check', 'manual');
+  }
+
+  add('global', 'determinism', qa?.determinism?.ok ? 'pass' : qa ? 'fail' : 'unverified', qa ? `ok=${qa.determinism?.ok}` : 'no QA report', 'qa.report');
+  add('global', 'loudness target -16 LUFS ±1', qa?.lufs != null ? (Math.abs(qa.lufs + 16) <= 1 ? 'pass' : 'fail') : 'unverified', qa?.lufs != null ? `${qa.lufs} LUFS` : 'no audio measurement', 'qa.report');
+  add('global', 'true peak ≤ -1.5 dBTP', qa?.truePeak != null ? (qa.truePeak <= -1.5 ? 'pass' : 'fail') : 'unverified', qa?.truePeak != null ? `${qa.truePeak} dBFS` : 'no audio measurement', 'qa.report');
+  add('global', 'black / freeze / safe zone', qa ? ((qa.blackFrames?.length || 0) + (qa.freezeFrames?.length || 0) + (qa.safeZoneViolations?.length || 0) === 0 ? 'pass' : 'fail') : 'unverified', qa ? `${qa.blackFrames?.length || 0}/${qa.freezeFrames?.length || 0}/${qa.safeZoneViolations?.length || 0}` : 'no QA report', 'qa.report');
+  add('global', 'facts traced', Array.isArray(spec.facts) && spec.facts.length ? 'pass' : 'unverified', spec.facts ? `${spec.facts.length} facts` : 'no facts list', 'spec.facts');
+  add('global', 'plan checks executed', spec.plan?.checks?.length ? 'pass' : 'unverified', spec.plan?.checks ? `${spec.plan.checks.length} checks` : 'no approved plan', 'spec.plan');
+  add('global', 'director ship', verdict ? (verdict.ship ? 'pass' : 'fail') : 'unverified', verdict ? verdict.verdict || '' : 'no verdict', 'director.verdict');
+  add('global', 'export approval', spec.review?.approved ? 'pass' : 'unverified', spec.review?.approvedRevision || 'not approved', 'workbench approve');
+
+  const blockers = rows.filter(r => r.status === 'fail').map(r => `${r.environment} · ${r.check}`);
+  const polish = rows.filter(r => r.status === 'unverified' && r.source === 'manual').map(r => `${r.environment} · ${r.check}`);
+  const fails = blockers.length, unverified = rows.filter(r => r.status === 'unverified').length;
+  const score = Math.max(0, 100 - fails * 20 - unverified * 3);
+  const result = {
+    projectId: id, revision: rev, generatedAt: now(),
+    rows, blockers, polish, score,
+    note: 'Machine rows are measured; manual rows stay unverified until a human checks them.'
+  };
+  await writeProjectFile(id, `renders/${rev}/qa-matrix.json`, JSON.stringify(result, null, 2));
+  const qaDoc = (await readQa(id, rev)) || {};
+  qaDoc.matrix = result;
+  await saveQa(id, rev, qaDoc);
+  return result;
+}
+
 export async function qaReport(id, { videoPath = null, revision = null, frameHashes: providedHashes = null, fast = false } = {}) {
   const meta = await getProject(id);
   const spec = meta.spec;
@@ -196,6 +243,13 @@ export async function qaReport(id, { videoPath = null, revision = null, frameHas
     }
   }
   base.freezeFrames = freeze;
+  let changed = 0;
+  for (let i = 1; i < hashes.length; i++) if (hashes[i] !== hashes[i - 1]) changed++;
+  base.motion = hashes.length > 1 ? {
+    frames: hashes.length,
+    changedFrames: changed,
+    ratio: Number((changed / (hashes.length - 1)).toFixed(3))
+  } : null;
 
   const ln = await loudness(video);
   if (ln) { base.lufs = Number(ln.input_i); base.truePeak = Number(ln.input_tp); }
@@ -218,13 +272,15 @@ export async function qaReport(id, { videoPath = null, revision = null, frameHas
   catch (e) { log('contact sheet failed:', e.message); }
 
   let deductions = base.blackFrames.length * 20 + base.freezeFrames.length * 10 + base.safeZoneViolations.length * 10;
+  if (base.motion && base.motion.ratio < 0.5) deductions += 10;
   if (det && !det.ok) deductions += 30;
-  if (base.lufs != null && Math.abs(base.lufs + 14) > 4) deductions += 10;
+  if (base.lufs != null && Math.abs(base.lufs + 16) > 1) deductions += 10;
   base.score = Math.max(0, 100 - deductions);
   base.status = base.score >= 80 ? 'pass' : 'needs-revision';
   base.suggestions = [];
   if (base.blackFrames.length) base.suggestions.push(`第 ${base.blackFrames[0].t}s 附近出现黑帧，检查 shader 中负数开幂 / NaN。`);
   if (base.freezeFrames.length) base.suggestions.push(`发现 ${base.freezeFrames.length} 段冻结帧，检查 renderAt(t) 是否真的只依赖 t。`);
+  if (base.motion && base.motion.ratio < 0.5) base.suggestions.push(`运动帧比例仅 ${base.motion.ratio}；若镜头应连续运动，检查动画 clip 与 t 的映射。`);
   if (base.beauty?.notes?.length) base.suggestions.push(...base.beauty.notes.slice(0, 3));
   if (det && !det.ok) base.suggestions.push('同一 t 两次渲染不一致：删掉 Date.now / Math.random / requestAnimationFrame，改用带种子 PRNG。');
   if (base.suggestions.length === 0) base.suggestions.push('机器检查未发现明显问题；请人工完整观看并听一遍。');

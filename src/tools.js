@@ -12,7 +12,7 @@ import { loadLibrary, styleList, styleRead, styleRecommend, styleStats } from '.
 import { compileScene } from './compiler.js';
 import { validateScene, patchScene } from './validator.js';
 import { renderStills, jobs, makeContactSheet, synthWav } from './renderer.js';
-import { qaReport, qaDiff, attachFrameHashes, beautyReport } from './qa.js';
+import { qaReport, qaDiff, attachFrameHashes, beautyReport, qaMatrix } from './qa.js';
 import { compileScore, snapTime } from './score.js';
 import { saveBrand, loadBrand, listBrands, applyBrand, normalizeBrandKey } from './brand.js';
 import { extractReference, directionFromReference } from './reference.js';
@@ -26,22 +26,33 @@ import {
   buildComparison, saveComparisonResult, loadComparisonResult, listComparisons
 } from './director.js';
 import { setPath, getPath, truncate, now, humanBytes, makeId } from './util.js';
+import { listMethods, readMethod, recommendMethods, applyMethod } from './methods.js';
+import {
+  listWorkflows, readWorkflow, createWorkflow, runWorkflow,
+  workflowStatus, publishWorkflow, resumeWorkflow, workflowListJobs
+} from './workflow.js';
+import { proposePlan, savePlan, loadPlan, issuePlanApproval, applyPlan } from './plan.js';
+import { listMaterials, readMaterial, recommendMaterials, applyMaterial } from './materials.js';
+import { buildPathtraceScene, pathtraceRuntimeInfo, pathtraceConfig, isPathtrace } from './pathtrace.js';
+import { addAsset, listAssets, readAsset, bindAsset, removeAsset } from './assets.js';
+import { validateSpec, assertValidSpec } from './schema.js';
+import { estimateBudget } from './budget.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 
 const NEXT = {
-  brief: ['reference.extract', 'style.recommend', 'style.read', 'brand.memory'],
-  styled: ['plan.storyboard', 'look.presets'],
-  storyboarded: ['scene.build', 'spec.set', 'score.set', 'look.set', 'score.preview'],
+  brief: ['material.recommend', 'asset.add', 'plan.propose', 'spec.validate', 'method.recommend', 'reference.extract', 'style.recommend', 'style.read', 'brand.memory'],
+  styled: ['plan.storyboard', 'look.presets', 'method.recommend'],
+  storyboarded: ['material.apply', 'asset.bind', 'plan.apply', 'method.apply', 'scene.build', 'spec.set', 'score.set', 'look.set', 'score.preview'],
   built: ['preview.stills', 'scene.validate', 'render.estimate', 'score.preview'],
-  previewed: ['render.estimate', 'spec.set', 'scene.patch', 'look.set', 'score.set'],
+  previewed: ['render.estimate', 'spec.set', 'scene.patch', 'look.set', 'score.set', 'method.apply'],
   estimated: ['render.start'],
   rendering: ['render.status'],
-  qa: ['qa.report', 'qa.beauty', 'director.evidence', 'director.review', 'director.verdict', 'director.fixplan', 'director.taste', 'director.compare', 'director.benchmarks', 'preview.stills', 'scene.patch', 'spec.set', 'look.set', 'score.set'],
-  revising: ['scene.validate', 'render.estimate'],
-  delivered: ['project.fork', 'feedback.note', 'brand.memory', 'samples.list']
+  qa: ['qa.report', 'qa.matrix', 'qa.beauty', 'spec.validate', 'budget.estimate', 'workflow.run', 'director.evidence', 'director.review', 'director.verdict', 'director.fixplan', 'director.taste', 'director.compare', 'director.benchmarks', 'preview.stills', 'scene.patch', 'spec.set', 'look.set', 'score.set'],
+  revising: ['scene.validate', 'render.estimate', 'workflow.resume'],
+  delivered: ['project.fork', 'feedback.note', 'brand.memory', 'samples.list', 'workflow.publish']
 };
 
 const LOOK_PRESETS = {
@@ -273,6 +284,7 @@ export async function registerTools(server) {
     const spec = JSON.parse(JSON.stringify(meta.spec));
     const before = getPath(spec, p);
     setPath(spec, p, value);
+    assertValidSpec(spec, `spec.set ${p}`);
     await saveSpec(projectId, spec, `spec.set ${p}: ${JSON.stringify(before)} -> ${JSON.stringify(value)}`);
     const rev = await nextRevision(projectId, `spec.set ${p}`);
     let preview = [];
@@ -282,17 +294,54 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, revision: rev, path: p, before, after: value, stage: meta.stage, preview }), preview);
   }));
 
+  srv.registerTool('spec.validate', {
+    description: 'Validate spec.json against the declared schema. Advisory warnings do not block.',
+    inputSchema: { projectId: z.string() }
+  }, wrap(async ({ projectId }) => {
+    const { spec } = await getProject(projectId);
+    return pack(withNext(projectId, { projectId, ...validateSpec(spec) }));
+  }));
+
+  srv.registerTool('budget.estimate', {
+    description: 'Estimate render time, frames and method/effect overhead for a spec and optional profile.',
+    inputSchema: {
+      projectId: z.string(),
+      profile: z.object({
+        fps: z.number().optional(), resolution: z.enum(['720p', '1080p', '4K']).optional()
+      }).optional()
+    }
+  }, wrap(async ({ projectId, profile = {} }) => {
+    const { spec } = await getProject(projectId);
+    return pack({ projectId, ...estimateBudget(spec, profile) });
+  }));
+
   srv.registerTool('scene.build', {
     description: 'Build the scene program. mode=template compiles spec into deterministic code; mode=custom accepts agent-written HTML and validates it.',
     inputSchema: {
       projectId: z.string(),
-      mode: z.enum(['template', 'custom']).default('template'),
+      mode: z.enum(['template', 'custom', 'pathtrace']).default('template'),
       code: z.string().optional().describe('Required for custom mode: full HTML with window.__ready and window.renderAt(t)')
     }
   }, wrap(async ({ projectId, mode = 'template', code }) => {
     const meta = await getProject(projectId);
     const spec = meta.spec;
     let source;
+    if (mode === 'pathtrace') {
+      spec.renderer = 'webgpu-pathtrace';
+      spec.sceneMode = 'pathtrace';
+      const built = await buildPathtraceScene(projectId, spec);
+      await saveSpec(projectId, spec, 'scene.build(pathtrace)');
+      await advanceStage(projectId, 'built');
+      const d = Number(spec.duration || 15);
+      const stills = await renderStills(projectId, [d * 0.5], { ...previewSize(spec, 640), save: true });
+      await makeContactSheet(projectId, stills.map(s => s.path), artifactPath(projectId, meta.revision, 'contact.png'));
+      await advanceStage(projectId, 'previewed');
+      return pack(withNext(projectId, {
+        projectId, ok: true, mode: 'pathtrace', built,
+        previewPaths: stills.map(s => s.path), stage: 'previewed',
+        note: 'Path-trace preview uses previewSamples; final render uses samples. See budget.estimate for offline hours.'
+      }), imageBlocks(stills));
+    }
     if (mode === 'custom') {
       if (!code) throw Object.assign(new Error('custom mode requires code'), { code: 'CODE_REQUIRED' });
       source = code;
@@ -560,6 +609,14 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, revision: rev, ...report, savedTo: path.relative(meta.dir, artifactPath(projectId, rev, 'qa.json')) }));
   }));
 
+  srv.registerTool('qa.matrix', {
+    description: 'Build a repeatable test matrix from measured QA plus explicitly unverified manual checks.',
+    inputSchema: { projectId: z.string(), revision: z.string().optional() }
+  }, wrap(async ({ projectId, revision }) => {
+    const r = await qaMatrix(projectId, revision || null);
+    return pack(withNext(projectId, r));
+  }));
+
   srv.registerTool('brand.memory', {
     description: 'Save / load / list / apply a brand’s approved look + score across future videos.',
     inputSchema: {
@@ -800,6 +857,252 @@ export async function registerTools(server) {
     return pack(withNext(projectId, saved));
   }));
 
+  srv.registerTool('method.list', {
+    description: 'List reusable creative methods (intent, inputs, checks, budget, provenance). Optionally filter by category or keyword.',
+    inputSchema: { category: z.string().optional(), keyword: z.string().optional() }
+  }, wrap(async ({ category, keyword }) => pack({
+    ok: true, category: category || null, keyword: keyword || '',
+    methods: await listMethods({ category: category || null, keyword: keyword || '' })
+  })));
+
+  srv.registerTool('method.read', {
+    description: 'Read one full method definition: steps, outputs, measurable checks, budget and provenance.',
+    inputSchema: { id: z.string() }
+  }, wrap(async ({ id }) => pack({ ok: true, method: await readMethod(id) })));
+
+  srv.registerTool('method.recommend', {
+    description: 'Recommend methods for a brief. Deterministic keyword/tag scoring; no model call.',
+    inputSchema: { brief: z.string(), category: z.string().optional(), limit: z.number().min(1).max(20).default(5) }
+  }, wrap(async ({ brief, category, limit = 5 }) => pack({
+    ok: true, brief, category: category || null,
+    recommendations: await recommendMethods(brief, { category: category || null, limit })
+  })));
+
+  srv.registerTool('method.apply', {
+    description: 'Bind a reusable creative method to a project spec. Creates a revision and returns the next tools to call.',
+    inputSchema: { projectId: z.string(), methodId: z.string(), options: z.any().optional() }
+  }, wrap(async ({ projectId, methodId, options = {} }) => {
+    const r = await applyMethod(projectId, methodId, options);
+    return pack(withNext(projectId, r));
+  }));
+
+  srv.registerTool('workflow.list', {
+    description: 'List built-in and published reusable workflows, plus recent workflow jobs.',
+    inputSchema: {}
+  }, wrap(async () => pack({
+    ok: true, workflows: await listWorkflows(), jobs: await workflowListJobs()
+  })));
+
+  srv.registerTool('workflow.create', {
+    description: 'Create a workflow from ordered steps. Each step names an existing tool and its args; ${input} placeholders are supported.',
+    inputSchema: {
+      name: z.string(), description: z.string().optional(), id: z.string().optional(),
+      publish: z.boolean().default(false),
+      steps: z.array(z.object({
+        id: z.string(), tool: z.string(), label: z.string().optional(),
+        methodId: z.string().optional(), path: z.string().optional(),
+        value: z.any().optional(), args: z.any().optional()
+      })).min(1)
+    }
+  }, wrap(async ({ name, description = '', id, publish = false, steps }) => {
+    const wf = await createWorkflow({ name, description, id, publish, steps });
+    return pack({ ok: true, workflow: wf });
+  }));
+
+  srv.registerTool('workflow.run', {
+    description: 'Run a workflow asynchronously. Returns a jobId immediately; poll with workflow.status.',
+    inputSchema: { workflowId: z.string(), inputs: z.any().optional() }
+  }, wrap(async ({ workflowId, inputs = {} }) => {
+    const job = await runWorkflow(workflowId, inputs);
+    return pack({ ok: true, jobId: job.jobId, projectId: job.projectId, workflowId, status: job.status, nextTools: ['workflow.status'] });
+  }));
+
+  srv.registerTool('workflow.status', {
+    description: 'Poll a workflow job. Reports step states, outputs and any human gate.',
+    inputSchema: { jobId: z.string() }
+  }, wrap(async ({ jobId }) => {
+    const job = await workflowStatus(jobId);
+    if (!job) throw Object.assign(new Error('Unknown workflow job: ' + jobId), { code: 'WORKFLOW_JOB_NOT_FOUND' });
+    return pack(withNext(job.projectId, { ok: true, job }));
+  }));
+
+  srv.registerTool('workflow.resume', {
+    description: 'Resume a workflow paused at a human gate.',
+    inputSchema: { jobId: z.string(), decision: z.enum(['approve', 'reject']).default('approve'), note: z.string().optional() }
+  }, wrap(async ({ jobId, decision = 'approve', note = '' }) => {
+    const job = await resumeWorkflow(jobId, decision, note);
+    return pack({ ok: true, jobId, status: job.status, nextTools: ['workflow.status'] });
+  }));
+
+  srv.registerTool('workflow.publish', {
+    description: 'Publish a workflow so it can be reused across projects.',
+    inputSchema: { workflowId: z.string() }
+  }, wrap(async ({ workflowId }) => pack({ ok: true, workflow: await publishWorkflow(workflowId) })));
+
+  srv.registerTool('plan.propose', {
+    description: 'Turn a brief into a deterministic creative plan: three structures, selected direction, method bindings, timed beats, checks and the workflow to run.',
+    inputSchema: {
+      projectId: z.string().optional(), brief: z.string(), title: z.string().optional(),
+      duration: z.number().optional(), aspect: z.enum(['16:9', '9:16', '1:1', '4:3']).optional(),
+      cta: z.string().optional(), facts: z.any().optional()
+    }
+  }, wrap(async ({ projectId, brief, title, duration, aspect, cta, facts }) => {
+    const plan = await proposePlan(brief, { title, duration, aspect, cta, facts });
+    let savedTo = null;
+    if (projectId) savedTo = await savePlan(projectId, plan);
+    return pack({ ok: true, plan, savedTo, note: 'Approve the plan in the workbench, then call plan.apply with the token.' });
+  }));
+
+  srv.registerTool('plan.status', {
+    description: 'Read the current saved plan and its approval state for a project.',
+    inputSchema: { projectId: z.string() }
+  }, wrap(async ({ projectId }) => pack(withNext(projectId, {
+    ok: true, projectId, plan: await loadPlan(projectId)
+  }))));
+
+  srv.registerTool('plan.apply', {
+    description: 'Apply an approved plan to a project. Requires the plan approval token issued by the web workbench.',
+    inputSchema: { projectId: z.string(), planId: z.string(), approvalToken: z.string() }
+  }, wrap(async ({ projectId, planId, approvalToken }) => {
+    const r = await applyPlan(projectId, planId, approvalToken);
+    return pack(r);
+  }));
+
+  srv.registerTool('material.list', {
+    description: 'List procedural OpenPBR material recipes: skin, cloth and wet asphalt.',
+    inputSchema: { category: z.string().optional(), keyword: z.string().optional() }
+  }, wrap(async ({ category, keyword }) => pack({
+    ok: true, materials: await listMaterials({ category: category || '', keyword: keyword || '' })
+  })));
+
+  srv.registerTool('material.read', {
+    description: 'Read a full material recipe: OpenPBR parameters, steps, GLSL reference and checks.',
+    inputSchema: { id: z.string() }
+  }, wrap(async ({ id }) => pack({ ok: true, material: await readMaterial(id) })));
+
+  srv.registerTool('material.recommend', {
+    description: 'Recommend material recipes for a visual brief. Deterministic keyword scoring; no model call.',
+    inputSchema: { brief: z.string(), limit: z.number().min(1).max(10).default(3) }
+  }, wrap(async ({ brief, limit = 3 }) => pack({
+    ok: true, brief, recommendations: await recommendMaterials(brief, limit)
+  })));
+
+  srv.registerTool('material.apply', {
+    description: 'Bind a procedural material recipe into spec.materials. Does not call a model.',
+    inputSchema: { projectId: z.string(), materialId: z.string(), options: z.any().optional() }
+  }, wrap(async ({ projectId, materialId, options = {} }) => {
+    const r = await applyMaterial(projectId, materialId, options);
+    return pack(withNext(projectId, r));
+  }));
+
+  srv.registerTool('pathtrace.info', {
+    description: 'Inspect the bundled MuTracer runtime. Reports version and runtime files; no model call.',
+    inputSchema: {}
+  }, wrap(async () => pack({ ok: true, runtime: await pathtraceRuntimeInfo() })));
+
+  srv.registerTool('pathtrace.configure', {
+    description: 'Set offline path-trace renderer and quality (samples, previewSamples, bounces, seed, denoiser, backend). Creates a new revision.',
+    inputSchema: {
+      projectId: z.string(),
+      settings: z.object({
+        samples: z.number().int().min(1).max(4096).optional(),
+        previewSamples: z.number().int().min(1).max(512).optional(),
+        bounces: z.number().int().min(1).max(20).optional(),
+        seed: z.number().int().min(0).optional(),
+        denoiser: z.enum(['auto', 'oidn', 'jnlm', 'none']).optional(),
+        toneMapping: z.string().optional(),
+        backend: z.enum(['auto', 'webgpu', 'webgl']).optional(),
+        scene: z.enum(['materials', 'rainy-night', 'rainy-night-woman']).optional(),
+        animation: z.object({
+          clip: z.number().int().min(0).optional(),
+          timeScale: z.number().optional(),
+          loop: z.boolean().optional(),
+          startOffset: z.number().optional()
+        }).passthrough().optional(),
+        fStop: z.number().min(0).optional()
+      }).optional()
+    }
+  }, wrap(async ({ projectId, settings = {} }) => {
+    const meta = await getProject(projectId);
+    const spec = JSON.parse(JSON.stringify(meta.spec || {}));
+    const merged = { ...pathtraceConfig(spec), ...settings };
+    spec.renderer = 'webgpu-pathtrace';
+    spec.pathtrace = merged;
+    assertValidSpec(spec, 'pathtrace.configure');
+    await saveSpec(projectId, spec, `pathtrace.configure ${JSON.stringify(settings)}`);
+    const revision = await nextRevision(projectId, 'pathtrace.configure');
+    const budget = estimateBudget(spec, {});
+    return pack(withNext(projectId, {
+      projectId, revision, renderer: spec.renderer, pathtrace: merged,
+      offline: true, estimatedSeconds: budget.seconds,
+      nextTools: ['scene.build(mode:"pathtrace")', 'budget.estimate', 'render.start']
+    }));
+  }));
+
+  srv.registerTool('asset.add', {
+    description: 'Register an agent-supplied reference/production asset (image, HDRI, texture, model, audio, document) with source/license/author provenance. Accepts base64 bytes or an http(s) URL. No model is called.',
+    inputSchema: {
+      projectId: z.string().optional(),
+      kind: z.enum(['image', 'hdri', 'texture', 'model', 'audio', 'document']),
+      name: z.string().optional(),
+      filename: z.string().optional(),
+      source: z.string().optional().describe('URL or attribution string; recorded verbatim in the manifest.'),
+      license: z.string().optional().describe('e.g. CC0, CC-BY-4.0, MIT, owned, proprietary. Required before render binding.'),
+      author: z.string().optional(),
+      notes: z.string().optional(),
+      dataBase64: z.string().optional(),
+      url: z.string().optional(),
+      filePath: z.string().optional().describe('Local file path on the agent machine; bytes are copied into the workspace.'),
+      scope: z.enum(['project', 'workspace']).optional()
+    }
+  }, wrap(async ({ projectId, kind, name, filename, source, license, author, notes, dataBase64, url, filePath, scope }) => {
+    const r = await addAsset({
+      projectId, kind, name, filename, source, license, author, notes, dataBase64, url, filePath, scope
+    });
+    return projectId ? pack(withNext(projectId, r)) : pack(r);
+  }));
+
+  srv.registerTool('asset.list', {
+    description: 'List registered assets with license tier and binding state. Optionally filter by project and kind.',
+    inputSchema: { projectId: z.string().optional(), kind: z.string().optional() }
+  }, wrap(async ({ projectId, kind }) => pack({
+    ok: true, assets: await listAssets({ projectId: projectId || '', kind: kind || '' })
+  })));
+
+  srv.registerTool('asset.read', {
+    description: 'Read one asset record: provenance, SHA-256, licence tier and binding.',
+    inputSchema: { id: z.string() }
+  }, wrap(async ({ id }) => pack({ ok: true, asset: await readAsset(id) })));
+
+  srv.registerTool('asset.bind', {
+    description: 'Bind an asset to a project slot (environment = HDRI; character/reference = provenance). Restricted licences need rightsConfirmed:true.',
+    inputSchema: {
+      projectId: z.string(), assetId: z.string(),
+      target: z.enum(['environment', 'character', 'prop', 'reference', 'ground', 'sound']),
+      channel: z.enum(['albedo', 'roughness', 'normal']).optional().describe('ground slot channel'),
+      height: z.number().optional().describe('character target height in metres'),
+      anchor: z.string().optional().describe('prop bone anchor, e.g. RightHand'),
+      x: z.number().optional(), y: z.number().optional(), z: z.number().optional(),
+      rx: z.number().optional(), ry: z.number().optional(), rz: z.number().optional(),
+      scale: z.number().optional(),
+      poseTime: z.number().optional().describe('fixed animation-clip time to sample before conversion'),
+      clip: z.number().int().min(0).optional(),
+      timeScale: z.number().optional(),
+      loop: z.boolean().optional(),
+      rightsConfirmed: z.boolean().optional()
+    }
+  }, wrap(async ({ projectId, assetId, target, channel, height, anchor, x, y, z, rx, ry, rz, scale, poseTime, clip, timeScale, loop, rightsConfirmed }) => {
+    const r = await bindAsset(projectId, assetId, target, {
+      rightsConfirmed, channel, height, anchor, x, y, z, rx, ry, rz, scale, poseTime, clip, timeScale, loop
+    });
+    return pack(withNext(projectId, r));
+  }));
+
+  srv.registerTool('asset.remove', {
+    description: 'Remove an unbound asset file and library record.',
+    inputSchema: { id: z.string() }
+  }, wrap(async ({ id }) => pack(await removeAsset(id))));
+
   // ---- Resources ----
   srv.registerResource('style-index', 'video://styles', {
     title: 'Style library index (341 styles)', mimeType: 'application/json'
@@ -879,13 +1182,27 @@ async function buildManifest(projectId, revision, artifacts) {
   return {
     projectId, revision: rev, title: meta.spec.title, generatedAt: now(),
     generatedBy: 'external agent via @codevideo/mcp (no video/image generation model used by this product)',
-    renderer: 'headless Chromium + FFmpeg on this machine',
+    renderer: isPathtrace(meta.spec || {})
+      ? 'MuTracer 0.4.0 offline path tracing (WebGPU + OIDN, WebGL2 + JNLM fallback) in Chrome, FFmpeg encode'
+      : 'headless Chromium + FFmpeg on this machine',
+    pathtrace: isPathtrace(meta.spec || {}) ? pathtraceConfig(meta.spec) : null,
     audio: meta.spec.score
       ? 'declarative score compiled to deterministic stereo events; two-pass loudnorm to ' + (meta.spec.score.master?.target ?? -16) + ' LUFS'
       : 'synthesised in code from BPM events',
     look: meta.spec.look || null,
     score: meta.spec.score || null,
     facts: meta.spec.facts || [],
+    methods: meta.spec.methods || [],
+    materials: meta.spec.materials || [],
+    materialLibrary: { source: '_materialLibrary.json', model: 'OpenPBR 1.1 / MaterialX subset', note: 'Procedural recipes; no image textures.' },
+    methodLibrary: { source: '_methodLibrary.json', note: 'Reusable methods are data; see each method provenance.' },
+    plan: meta.spec.plan || null,
+    workflows: (await workflowListJobs()).filter(j => j.projectId === projectId).map(j => ({ jobId: j.jobId, workflowId: j.workflowId, status: j.status })),
+    qaMatrix: await (async () => {
+      try { return JSON.parse(await readProjectFile(projectId, `renders/${rev}/qa-matrix.json`)); }
+      catch { return null; }
+    })(),
+    specSchemaVersion: (await import('./schema.js')).SPEC_SCHEMA_VERSION,
     brand: meta.spec.brand || null,
     sampleLibrary: { license: 'CC0 1.0 — generated in code', note: 'Optional one-shots; see _samples/LICENSE.txt' },
     directorRubric: {
@@ -901,6 +1218,11 @@ async function buildManifest(projectId, revision, artifacts) {
     styles,
     fonts: ['system fonts / bundled OFL fonts if supplied by agent'],
     assets: (await import('./store.js')).projectDir(projectId) + '/assets',
+    assetRegistry: {
+      source: '_assetLibrary.json',
+      projectAssets: meta.spec.assets || [],
+      note: 'Agent-supplied reference/production assets with source, license, author and SHA-256. Render bindings require a usable licence or human rights confirmation.'
+    },
     c2pa: 'not embedded in MVP',
     licenseNote: 'Style library: free to share, must not be resold as a paid course or paid skill; upstream attribution required.',
     artifacts

@@ -6,6 +6,12 @@ import { config, log } from './config.js';
 import { getProject, listProjects, saveSpec, issueApproval, projectDir, formatArtifacts, artifactPath, readQa } from './store.js';
 import { styleList, styleStats } from './styles.js';
 import { loadVerdict, loadFixPlan, resolveTaste, listComparisons } from './director.js';
+import { listMethods, applyMethod } from './methods.js';
+import { listWorkflows, runWorkflow, workflowStatus, resumeWorkflow } from './workflow.js';
+import { proposePlan, savePlan, loadPlan, issuePlanApproval } from './plan.js';
+import { listMaterials, applyMaterial } from './materials.js';
+import { listAssets } from './assets.js';
+import { estimateBudget } from './budget.js';
 import { writeJson, fileExists, safeJoin } from './util.js';
 
 const PUBLIC = path.resolve('public');
@@ -85,9 +91,70 @@ export async function startWorkbench() {
 
       if (p === '/api/styles/stats') return json(res, await styleStats());
 
-      const m = p.match(/^\/api\/projects\/([^/]+)\/(spec|qa|approve|file|detail)$/);
+      if (p === '/api/methods' && req.method === 'GET') {
+        return json(res, { methods: await listMethods() });
+      }
+
+      if (p === '/api/materials' && req.method === 'GET') {
+        return json(res, { materials: await listMaterials() });
+      }
+
+      if (p === '/api/assets' && req.method === 'GET') {
+        const u = new URL(req.url, 'http://127.0.0.1');
+        return json(res, { assets: await listAssets({ projectId: u.searchParams.get('projectId') || '', kind: u.searchParams.get('kind') || '' }) });
+      }
+
+      if (p === '/api/workflows' && req.method === 'GET') {
+        return json(res, { workflows: await listWorkflows() });
+      }
+
+      if (p === '/api/workflows/run' && req.method === 'POST') {
+        const body = await readBody(req);
+        const job = await runWorkflow(body.workflowId, body.inputs || {});
+        return json(res, { ok: true, job });
+      }
+
+      if (p === '/api/workflows/status' && req.method === 'GET') {
+        const job = await workflowStatus(u.searchParams.get('jobId'));
+        return json(res, { ok: true, job });
+      }
+
+      if (p === '/api/workflows/resume' && req.method === 'POST') {
+        const body = await readBody(req);
+        const job = await resumeWorkflow(body.jobId, body.decision || 'approve', body.note || '');
+        return json(res, { ok: true, job });
+      }
+
+      if (p === '/api/plan/propose' && req.method === 'POST') {
+        const body = await readBody(req);
+        const plan = await proposePlan(body.brief || '', body);
+        const savedTo = body.projectId ? await savePlan(body.projectId, plan) : null;
+        return json(res, { ok: true, plan, savedTo });
+      }
+
+      const m = p.match(/^\/api\/projects\/([^/]+)\/(spec|qa|approve|file|detail|methods\/apply|materials\/apply|plan|plan\/approve)$/);
       if (m) {
         const [, id, action] = m;
+        if (action === 'plan' && req.method === 'GET') {
+          return json(res, { ok: true, plan: await loadPlan(id) });
+        }
+        if (action === 'plan/approve' && req.method === 'POST') {
+          const body = await readBody(req);
+          const planId = body.planId || (await loadPlan(id))?.id;
+          if (!planId) { json(res, { error: 'planId required' }, 400); return; }
+          const token = await issuePlanApproval(id, planId);
+          return json(res, { ok: true, planId, approvalToken: token });
+        }
+        if (action === 'materials/apply' && req.method === 'POST') {
+          const body = await readBody(req);
+          const r = await applyMaterial(id, body.materialId, body.options || {});
+          return json(res, r);
+        }
+        if (action === 'methods/apply' && req.method === 'POST') {
+          const body = await readBody(req);
+          const r = await applyMethod(id, body.methodId, body.options || {});
+          return json(res, r);
+        }
         if (action === 'spec') {
           if (req.method === 'GET') {
             const { spec } = await getProject(id);
@@ -147,6 +214,9 @@ export async function startWorkbench() {
               audio: artifacts.find(a => a.name === 'audio.wav') ? `renders/${rev}/audio.wav` : null
             },
             director: { verdict, fixPlan, taste: taste.merged, files: reviewFiles, warning: directorWarning, comparisons: await listComparisons(id) },
+            plan: await loadPlan(id),
+            materials: (meta.spec || {}).materials || [],
+            budget: estimateBudget(meta.spec || {}),
             historyPath: path.join(projectDir(id), 'history/decisions.md')
           });
         }

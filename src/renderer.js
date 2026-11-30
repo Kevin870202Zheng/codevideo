@@ -8,21 +8,38 @@ import { config, findFfmpeg, log } from './config.js';
 import { ensureDir, sha256, makeId, now, fileExists } from './util.js';
 import { getProject, writeProjectFile, artifactPath } from './store.js';
 import { compileScore } from './score.js';
+import { isPathtrace, pathtraceConfig, pathtraceFingerprint } from './pathtrace.js';
 
 let browser = null;
+let chromeBrowser = null;
 
-async function getBrowser() {
+/**
+ * Path-trace scenes need a real Chrome instance: Playwright's bundled headless
+ * shell cannot composite a WebGPU/WebGL canvas, so its screenshots hang.
+ */
+async function getBrowser(preferChrome = false) {
+  if (preferChrome) {
+    if (!chromeBrowser || !chromeBrowser.isConnected()) {
+      try {
+        chromeBrowser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-sandbox'] });
+      } catch {
+        chromeBrowser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+      }
+    }
+    return chromeBrowser;
+  }
   if (!browser || !browser.isConnected()) {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-gpu'] });
   }
   return browser;
 }
 
-async function openScene(id, { width, height, scaleFactor = 1, look = null } = {}) {
-  const { dir } = await getProject(id);
+async function openScene(id, { width, height, scaleFactor = 1, look = null, preferChrome = false } = {}) {
+  const meta = await getProject(id);
+  const dir = meta.dir;
   const entry = path.join(dir, 'scene/index.html');
   if (!(await fileExists(entry))) throw Object.assign(new Error('Scene not built yet'), { code: 'NO_SCENE' });
-  const b = await getBrowser();
+  const b = await getBrowser(preferChrome || isPathtrace(meta.spec || {}));
   const page = await b.newPage({ viewport: { width: width || 1920, height: height || 1080 }, deviceScaleFactor: scaleFactor, });
   page.on('pageerror', e => log('page error:', e.message));
   await page.goto('file://' + entry, { waitUntil: 'load' });
@@ -46,6 +63,17 @@ async function installLook(page, cfg) {
     if (!cv || !orig) return;
     const W = cv.width, H = cv.height;
     const ctx = cv.getContext('2d');
+    // WebGL scenes own their own shading and depth; canvas post layers cannot
+    // read their pixels. Apply a CSS-filter approximation and return.
+    if (!ctx) {
+      const parts = [];
+      if (look.grade?.intensity) parts.push(`saturate(${1 + Number(look.grade.intensity)})`);
+      if (look.bloom) parts.push(`brightness(${1 + Number(look.bloom) * 0.35})`);
+      if (look.vignette) parts.push(`contrast(${1 + Number(look.vignette) * 0.3})`);
+      if (look.chromatic) parts.push(`hue-rotate(${Math.round(Number(look.chromatic) * 8)}deg)`);
+      if (parts.length) cv.style.filter = parts.join(' ');
+      return;
+    }
     const tmp = document.createElement('canvas'); tmp.width = W; tmp.height = H;
     const tctx = tmp.getContext('2d');
     const tmp2 = document.createElement('canvas'); tmp2.width = W; tmp2.height = H;
@@ -223,13 +251,34 @@ async function installLook(page, cfg) {
   }, cfg);
 }
 
-export async function captureFrame(page, t) {
-  await page.evaluate(tt => window.renderAt(tt), t);
+export async function captureFrame(page, t, opts = {}) {
+  // Path-trace scenes converge asynchronously; awaiting a plain return value is
+  // harmless for the 2D/WebGL renderers.
+  await page.evaluate(async ({ tt, o }) => { await window.renderAt(tt, o); }, { tt: t, o: opts });
   return page.screenshot({ type: 'jpeg', quality: 92 });
 }
 
-function cacheKey(id, sceneText, t, w, h) {
-  return sha256(`${id}|${sceneText}|${t.toFixed(5)}|${w}x${h}`);
+function cacheKey(id, sceneText, t, w, h, extra = '') {
+  return sha256(`${id}|${sceneText}|${t.toFixed(5)}|${w}x${h}|${extra}`);
+}
+
+/** Cache partition for offline render settings: different spp/seed/denoiser never share frames. */
+function pathtraceExtra(spec = {}, kind = 'video') {
+  if (!isPathtrace(spec)) return '';
+  const cfg = pathtraceConfig(spec);
+  return `pt|${pathtraceFingerprint(spec)}|${kind}|${kind === 'stills' ? cfg.previewSamples : cfg.samples}`;
+}
+
+function specMethodFingerprint(spec = {}) {
+  return JSON.stringify({
+    look: spec.look || null,
+    hook: spec.hook || null,
+    matchCut: spec.matchCut || null,
+    storyArc: spec.storyArc || null,
+    methods: spec.methods || null,
+    materials: spec.materials || null,
+    facts: spec.facts || null
+  });
 }
 
 async function sceneFingerprint(dir, extra = '') {
@@ -246,16 +295,18 @@ export async function renderStills(id, times, { width = 1280, height = 720, save
   const meta = await getProject(id);
   const look = meta.spec?.look || null;
   const { page, dir } = await openScene(id, { width, height, look });
-  const fp = await sceneFingerprint(dir, JSON.stringify({ look }));
+  const fp = await sceneFingerprint(dir, specMethodFingerprint(meta.spec || {}) + '|stills');
+  const extra = pathtraceExtra(meta.spec || {}, 'stills');
+  const samples = isPathtrace(meta.spec || {}) ? pathtraceConfig(meta.spec).previewSamples : 0;
   const out = [];
   try {
     for (const t of times) {
-      const key = cacheKey(id, fp, Number(t), width, height);
+      const key = cacheKey(id, fp, Number(t), width, height, extra);
       const cache = path.join(config.workspace, '_frameCache', key + '.jpg');
       let buf;
       if (await fileExists(cache)) buf = await fsp.readFile(cache);
       else {
-        buf = await captureFrame(page, t);
+        buf = await captureFrame(page, t, samples ? { samples } : {});
         await ensureDir(path.dirname(cache));
         await fsp.writeFile(cache, buf);
       }
@@ -316,7 +367,9 @@ export function synthWav(events, duration, sampleRate = 44100, fx = {}) {
     const gl = Math.cos((pan + 1) * Math.PI / 4);
     const gr = Math.sin((pan + 1) * Math.PI / 4);
     const duck = !!duckables[ev.type] && Number(fx.sidechain || 0) > 0;
-    let phase = 0, phase2 = 0;
+    let phase = 0, phase2 = 0, lp = 0;
+    const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+    const lerpN = (a, b, k) => a + (b - a) * k;
     for (let i = 0; i < len; i++) {
       const tt = i / sampleRate;
       let s = 0;
@@ -370,6 +423,21 @@ export function synthWav(events, duration, sampleRate = 44100, fx = {}) {
           const k = Math.min(1, tt / Math.max(0.01, dur));
           phase += (2 * Math.PI * f0 * Math.pow(f1 / f0, k)) / sampleRate;
           s = Math.sin(phase) * Math.pow(k, 1.6);
+          break;
+        }
+        case 'ambient': {
+          // Continuous filtered-noise bed: one-pole lowpass with a slow sweep.
+          const kind = ev.kind || 'ambient';
+          const base = kind === 'rain' ? 2600 : kind === 'traffic' ? 620 : 900;
+          const end = ev.freq2 || ev.freq || base;
+          const startF = ev.freq || base;
+          const k = clamp01(tt / Math.max(0.01, dur));
+          const cutoff = clamp01((lerpN(startF, end, k) + 100 * Math.sin(tt * 0.3 + (ev.ph || 0))) / sampleRate * 6.2832);
+          const noise = rnd() * 2 - 1;
+          lp = lp + cutoff * (noise - lp);
+          const atk = Math.min(1, tt / 0.8);
+          const rel = Math.min(1, (dur - tt) / 1.2);
+          s = lp * Math.max(0, Math.min(atk, rel)) * (kind === 'traffic' ? 0.7 : 1);
           break;
         }
         default: {
@@ -563,7 +631,9 @@ export async function renderSegment(id, { range = null, profile = {}, onProgress
   const scaleFactor = highQuality ? 2 : 1;
   const motionBlur = profile.motionBlur ?? look?.motionBlur ?? false;
   const { page, dir } = await openScene(id, { width, height, scaleFactor, look });
-  const fp = await sceneFingerprint(dir, JSON.stringify({ look, highQuality }));
+  const fp = await sceneFingerprint(dir, specMethodFingerprint(spec) + `|video|${highQuality}`);
+  const extra = pathtraceExtra(spec, 'video');
+  const samples = isPathtrace(spec) ? pathtraceConfig(spec).samples : 0;
   const rev = meta.revision;
   const revDir = path.join(meta.dir, 'renders', rev);
   await ensureDir(revDir);
@@ -597,12 +667,12 @@ export async function renderSegment(id, { range = null, profile = {}, onProgress
   try {
     for (let i = 0; i < total; i++) {
       const t = Number((start + i / fps).toFixed(5));
-      const key = cacheKey(id, fp, t, width, height);
+      const key = cacheKey(id, fp, t, width, height, extra);
       const cache = path.join(config.workspace, '_frameCache', key + '.jpg');
       let buf;
       if (await fileExists(cache)) buf = await fsp.readFile(cache);
       else {
-        buf = await captureFrame(page, t);
+        buf = await captureFrame(page, t, samples ? { samples } : {});
         await ensureDir(path.dirname(cache));
         await fsp.writeFile(cache, buf);
       }
@@ -708,8 +778,10 @@ export class JobManager {
 export const jobs = new JobManager();
 
 export async function closeBrowser() {
-  if (browser) {
-    try { await browser.close(); } catch { /* ignore */ }
-    browser = null;
+  for (const key of ['browser', 'chromeBrowser']) {
+    const b = key === 'browser' ? browser : chromeBrowser;
+    if (b) { try { await b.close(); } catch { /* ignore */ } }
   }
+  browser = null;
+  chromeBrowser = null;
 }
