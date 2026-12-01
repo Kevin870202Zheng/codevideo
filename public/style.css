@@ -183,7 +183,13 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .tl-mark.audio{background:#f5a623}
 .tl-mark.both{background:linear-gradient(180deg,#7fd1ff 0 50%,#f5a623 50% 100%)}
 .audnotes{margin-top:6px;display:flex;flex-direction:column;gap:4px}
-.anote{font-size:11px;color:#f5c77e;background:#2a2216;border:1px solid #4a3a20;border-radius:7px;padding:4px 9px;width:fit-content;max-width:100%}
+.notehead{font-size:11px;color:var(--muted);margin:10px 2px 4px}
+.anote{font-size:11px;color:#f5c77e;background:#2a2216;border:1px solid #4a3a20;border-radius:7px;padding:5px 10px;width:fit-content;max-width:100%;cursor:pointer}
+.anote:hover{border-color:#f5a623}
+.anote.near{border-color:#f5a623;background:#3a2b16}
+.anote.empty{color:var(--dim);background:transparent;border-style:dashed;cursor:default}
+.anote.resolved{opacity:.6}
+.anote.wontfix{opacity:.4}
 .tl-mark.resolved{opacity:.35}
 .tl-mark.wontfix{background:#777;opacity:.4}
 

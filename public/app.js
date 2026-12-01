@@ -483,7 +483,8 @@ function renderLivePane(d, pane) {
         
         <div id="liveNotes"></div>
       </div>
-      <div id="liveAudioNotes" class="audnotes"></div>
+      <div class="notehead">画面 / 声音点评（点条目跳到该时刻）</div>
+      <div id="liveNotesList" class="audnotes"></div>
       <div class="row" style="margin-top:8px">
         <button class="ghost" id="liveAudioBtn">声音：检测中…</button>
         <audio id="liveAudio" preload="auto"></audio>
@@ -504,7 +505,7 @@ function renderLivePane(d, pane) {
           <option value="visual">范围：仅画面</option>
           <option value="audio">范围：仅声音</option>
         </select>
-        <span id="liveAnnotHint" style="color:var(--muted);font-size:12px">开启后点击画面某处，写下这一时刻的意见</span>
+        <span id="liveAnnotHint" style="color:var(--muted);font-size:12px">开启后点击画面写下这一时刻的意见；所有点评会常驻在下方列表，点条目可跳回</span>
       </div>
       <div class="live-shots">${shots.map(id => `<span class="pill" data-shot="${esc(id)}">${esc(id)}</span>`).join('')}</div>
     </div>`;
@@ -521,7 +522,7 @@ function renderLivePane(d, pane) {
   const audioEl = pane.querySelector('#liveAudio');
   const audioBtn = pane.querySelector('#liveAudioBtn');
   const audioInfo = pane.querySelector('#liveAudioInfo');
-  const audioNotesBox = pane.querySelector('#liveAudioNotes');
+  const notesListBox = pane.querySelector('#liveNotesList');
   const scopeSel = pane.querySelector('#liveScope');
   player.audio = audioEl;
   let audioReady = false;
@@ -566,12 +567,33 @@ function renderLivePane(d, pane) {
     time.textContent = `${player.t.toFixed(2)} / ${dur.toFixed(2)} s`;
     const shot = shotAt(player.t);
     pane.querySelectorAll('.live-shots .pill').forEach(el => el.classList.toggle('ok', el.dataset.shot === shot));
+    const near = a => Math.abs(a.t - player.t) <= 0.6;
     notesBox.innerHTML = notes
-      .filter(a => a.region && a.scope !== 'audio' && Math.abs(a.t - player.t) <= 0.6)
+      .filter(a => a.region && a.scope !== 'audio' && near(a))
       .map(a => `<div class="live-note" title="${esc(a.text)}" style="left:${a.region.x * 100}%;top:${a.region.y * 100}%"></div>`).join('');
-    audioNotesBox.innerHTML = notes
-      .filter(a => a.scope !== 'visual' && Math.abs(a.t - player.t) <= 0.6)
-      .map(a => `<div class="anote">♪ ${a.t.toFixed(2)}s · ${esc(a.scope === 'audio' ? '声音' : '画面+声音')} · ${esc(a.text)}</div>`).join('');
+    // Rebuild the list only when notes change; every-frame rebuild would
+    // detach the elements while the human is trying to click one.
+    const listKey = notes.map(a => `${a.id}:${a.status}:${a.t}:${a.scope}:${a.text}`).join('|');
+    if (listKey !== draw._listKey) {
+      draw._listKey = listKey;
+      notesListBox.innerHTML = notes.length
+        ? notes.slice().sort((a, b) => a.t - b.t).map(a => {
+            const label = a.scope === 'audio' ? '声音' : a.scope === 'visual' ? '画面' : '画面+声音';
+            const icon = a.scope === 'audio' ? '♪' : a.scope === 'visual' ? '▣' : '◈';
+            return `<div class="anote ${esc(a.status)}" data-jump="${a.t}" title="跳到 ${a.t.toFixed(2)}s">
+              ${icon} <b>${a.t.toFixed(2)}s</b> · ${label} · ${esc(a.text)}${a.status !== 'open' ? ' · ' + esc(a.status) : ''}</div>`;
+          }).join('')
+        : '<div class="anote empty">还没有点评。开启「在画面上标注」后点击画面或写一条意见。</div>';
+      notesListBox.querySelectorAll('.anote[data-jump]').forEach(el => el.onclick = () => {
+        const t = Number(el.dataset.jump);
+        player.playing = false; playBtn.textContent = '播放';
+        if (audioReady) audioEl.pause();
+        draw(t); seekAudio(t, true);
+      });
+    }
+    notesListBox.querySelectorAll('.anote[data-jump]').forEach(el => {
+      el.classList.toggle('near', Math.abs(Number(el.dataset.jump) - player.t) <= 0.6);
+    });
     try {
       const w = frame.contentWindow;
       if (!w || !w.renderAt) return;
