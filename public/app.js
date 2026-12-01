@@ -52,40 +52,9 @@ async function loadProjects() {
   });
 }
 
-async function loadStyles() {
-  const q = $('#styleQuery').value.trim();
-  const r = await api('/api/styles?limit=30' + (q ? '&keyword=' + encodeURIComponent(q) : ''));
-  $('#styles').innerHTML = r.items.map(s =>
-    `<div class="item" data-id="${s.id}" title="${esc(s.fit || s.description || '')}">
-       <div class="t">${s.id} · ${esc(s.name)}</div>
-       <div class="s">${esc(s.series)} ${s.hasStill ? '· 有静帧' : ''} ${s.available ? '' : '· 空模板'}</div>
-     </div>`).join('');
-  $('#styles').querySelectorAll('.item').forEach(el => el.onclick = async () => {
-    const s = await api('/api/styles?keyword=' + encodeURIComponent(el.dataset.id) + '&limit=5');
-    const hit = s.items.find(x => x.id === el.dataset.id);
-    if (hit) { copy(hit.id); el.querySelector('.s').textContent = '已复制风格 ID'; toast('已复制风格 ID：' + hit.id); }
-  });
-}
 
-async function loadMethods() {
-  const r = await api('/api/methods');
-  methodsCache = r.methods || [];
-}
 
-async function loadWorkflows() {
-  const r = await api('/api/workflows');
-  workflowsCache = r.workflows || [];
-}
 
-async function loadMaterials() {
-  const r = await api('/api/materials');
-  materialsCache = r.materials || [];
-}
-
-async function loadAssets() {
-  const r = await api('/api/assets');
-  assetsCache = r.assets || [];
-}
 
 async function loadSkills() {
   const r = await api('/api/skills');
@@ -103,19 +72,6 @@ async function loadDetail() {
 }
 
 /* ---------- home ---------- */
-const TOOLS = [
-  { n: 'project · create', d: '一句话立项：画幅、时长、BPM、风格与音频', p: '为我的品牌做一支 30 秒 16:9 产品发布片，深色影院感 + 金色数据视觉。' },
-  { n: 'reference · extract', d: '从品牌官网抓配色、字体与主题色', p: '提取 https://www.mcmarkets.com/ 的视觉风格，生成 look/score 初稿。' },
-  { n: 'scene · build', d: 'template / custom / pathtrace 三种场景模式', p: '用 custom 模式写一个 renderAt(t) 场景，逐帧绘制产品界面。' },
-  { n: 'pathtrace · configure', d: '离线路径追踪：spp、seed、去噪、材质', p: '把当前项目改成离线路径追踪渲染，48 spp、固定 seed、WebGPU OIDN；先给我小时级预算。' },
-  { n: 'asset · add', d: '提供参考图 / HDRI / 模型 / 贴图，带来源与许可证', p: '把我给的这张 CC0 HDRI 注册为项目素材，源地址与作者照实记录，然后绑定到环境光。' },
-  { n: 'score · set', d: '用和弦与段落写配乐，自动对齐 BPM', p: '给当前项目设置 108 BPM 的 cinematic 配乐，10 个段落逐步增强。' },
-  { n: 'director · review', d: '独立导演：证据包 + 九轴评审', p: '对当前 revision 做一次独立导演审阅，输出 ship / one-more-pass。' },
-  { n: 'qa · beauty', d: '亮度、对比、饱和度、节拍对齐自检', p: '跑一次审美自检，告诉我哪几项需要人工复核。' },
-  { n: 'render · start', d: '本地 Chromium 逐帧 + FFmpeg 编码', p: '渲染当前项目为 1080p / 30fps，完成后做 QA。' },
-  { n: 'deliver · export', d: '工作台人工批准后才可导出', p: '在工作台批准当前版本后导出 MP4 与 manifest。' }
-];
-
 function projectCards() {
   const kw = homeQuery.trim().toLowerCase();
   let list = projectsCache.filter(p => !kw || p.title.toLowerCase().includes(kw));
@@ -135,54 +91,6 @@ function projectCards() {
         <div class="line">${pill}<span>${new Date(p.updatedAt || p.createdAt).toLocaleDateString('zh-CN')}</span><span class="rev">${esc(p.revision)}</span></div>
       </div></div>`;
   }).join('');
-}
-
-function renderMaterials() {
-  if (!materialsCache.length) return '<div class="empty" style="margin-top:30px">正在加载材质库…</div>';
-  return `<div class="gallery-head"><div><h1 style="font-size:18px">程序化材质配方</h1><div class="sub">OpenPBR / MaterialX 子集 · 皮肤 / 织物 / 湿沥青 · 应用到当前项目后写入 spec.materials</div></div></div>
-    <div class="cards">${materialsCache.map(m => `<div class="pcard" data-material="${m.id}">
-      <div class="meta"><div class="ttl">${esc(m.name)} <span class="pill">${esc(m.category)}</span></div>
-        <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(m.intent)}</div>
-        <div style="font-size:11px;color:var(--dim);margin-top:8px">检查：${esc((m.checks || []).join('；'))}</div>
-        <div class="line"><span>${esc(m.id)} · ${esc(m.model)}</span></div>
-      </div></div>`).join('')}</div>`;
-}
-
-function renderAssets() {
-  if (!assetsCache.length) return '<div class="empty" style="margin-top:30px">还没有注册素材。让智能体调用 asset.add 上传参考图 / HDRI / 模型，并声明来源与许可证。</div>';
-  const tier = a => a.usageRights?.tier || 'unknown';
-  return `<div class="gallery-head"><div><h1 style="font-size:18px">参考与生产素材</h1><div class="sub">来源 / 许可证 / SHA-256 全程可审计 · 受限许可禁止绑定渲染</div></div></div>
-    <div class="cards">${assetsCache.map(a => `<div class="pcard">
-      <div class="meta"><div class="ttl">${esc(a.name)} <span class="pill">${esc(a.kind)}</span> <span class="pill" style="margin-left:4px">${esc(tier(a))}</span></div>
-        <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(a.license)} · ${esc(a.author)}</div>
-        <div style="font-size:11px;color:var(--dim);margin-top:8px">${esc(a.source)}</div>
-        <div class="line"><span>${esc(a.id)} · ${a.bytes} B · ${esc(a.sha256.slice(0, 12))}</span><span style="margin-left:auto">${a.bound ? '已绑定 ' + esc(a.bound.target) : '未绑定'}</span></div>
-      </div></div>`).join('')}</div>`;
-}
-
-function renderWorkflows() {
-  if (!workflowsCache.length) return '<div class="empty" style="margin-top:30px">正在加载工作流…</div>';
-  return `<div class="gallery-head"><div><h1 style="font-size:18px">可复用工作流</h1><div class="sub">按意图选择流程，由智能体通过 MCP 调用；这里只读</div></div></div>
-    <div class="cards">${workflowsCache.map(w => `<div class="pcard" data-workflow="${w.id}">
-      <div class="meta"><div class="ttl">${esc(w.name)} <span class="pill ${w.published ? 'ok' : ''}">${w.published ? '已发布' : '内置'}</span></div>
-        <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(w.description)}</div>
-        <div style="font-size:11px;color:var(--dim);margin-top:8px">步骤：${(w.steps || []).map(s => esc(s.tool)).join(' → ')}</div>
-        
-      </div></div>`).join('')}</div>
-    `;
-}
-
-function renderMethods() {
-  if (!methodsCache.length) return '<div class="empty" style="margin-top:30px">正在加载方法库…</div>';
-  const cats = [...new Set(methodsCache.map(m => m.category))];
-  return `<div class="gallery-head"><div><h1 style="font-size:18px">可复用创意方法</h1><div class="sub">每个方法都有输入、步骤、可测检查与性能预算 · 绑定到项目后由智能体调用</div></div>
-    <div class="cats">${cats.map(c => `<button data-mcat="${c}">${c}</button>`).join('')}</div></div>
-    <div class="cards">${methodsCache.map(m => `<div class="pcard" data-method="${m.id}" data-cat="${m.category}">
-      <div class="meta"><div class="ttl">${esc(m.name)} <span class="pill">${esc(m.category)}</span></div>
-        <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(m.intent)}</div>
-        <div style="font-size:11px;color:var(--dim);margin-top:8px">检查：${esc((m.checks || []).join('；'))}</div>
-        <div class="line"><span>${esc(m.id)} · ${esc(m.status || '')}</span></div>
-      </div></div>`).join('')}</div>`;
 }
 
 function renderSkills() {
@@ -214,57 +122,30 @@ function renderLibrary() {
 }
 
 function renderHome() {
-  main.innerHTML = `<div class="wrap">
-    <div class="hero">
-      <h1>你好，今天想要创作什么？</h1>
-      <div class="sub">用代码渲染确定性视频 · MCP 驱动 · 本地出片 · 人工批准交付</div>
-      <div class="segment">
-        <button data-mode="projects" class="${homeMode === 'projects' ? 'active' : ''}">项目</button>
-        <button data-mode="skills" class="${homeMode === 'skills' ? 'active' : ''}">技能库</button>
-        <button data-mode="methods" class="${homeMode === 'methods' ? 'active' : ''}">方法</button>
-        <button data-mode="materials" class="${homeMode === 'materials' ? 'active' : ''}">材质</button>
-        <button data-mode="library" class="${homeMode === 'library' ? 'active' : ''}">素材库</button>
-        <button data-mode="assets" class="${homeMode === 'assets' ? 'active' : ''}">素材</button>
-        <button data-mode="workflows" class="${homeMode === 'workflows' ? 'active' : ''}">工作流</button>
-        <button data-mode="tools" class="${homeMode === 'tools' ? 'active' : ''}">工具</button>
-      </div>
-    </div>
-    <div class="composer">
-      <textarea id="briefBox" placeholder="输入想法、brief，或粘贴一段产品资料……也可以直接把需求交给你的智能体，让它调用下面的 MCP 工具。"></textarea>
-      <div class="composer-bar">
-        <span class="chip primary">✦ Agent 模式</span>
-        <span class="chip">⚙ 技能</span>
-        <span class="chip">＋ 附件</span>
-        <span class="spacer"></span>
-        <span class="chip">CodeVideo MCP</span>
-        <button class="send" id="sendBrief" title="复制任务提示词">↑</button>
-      </div>
-    </div>
-    <div class="quick">
-      ${['/ 创意视频复刻', '/ 产品发布片', '/ 多资产品牌介绍', '/ 纯代码短片', '/ 导演审阅'].map(t => `<span class="chip" data-q="${t.slice(2)}">${t}</span>`).join('')}
-    </div>
-    ${homeMode === 'tools' ? `
-      <div class="gallery-head"><div><h1 style="font-size:18px">MCP 工具箱</h1><div class="sub">点卡片复制一段可直接交给智能体的提示词</div></div></div>
-      <div class="toolgrid">${TOOLS.map(t => `<div class="tool" data-p="${esc(t.p)}"><div class="ti">✦</div><div class="tn">${esc(t.n)}</div><div class="td">${esc(t.d)}</div></div>`).join('')}</div>
-    ` : homeMode === 'skills' ? renderSkills() : homeMode === 'library' ? renderLibrary() : homeMode === 'methods' ? renderMethods() : homeMode === 'materials' ? renderMaterials() : homeMode === 'assets' ? renderAssets() : homeMode === 'workflows' ? renderWorkflows() : `
-      <div class="gallery-head">
+  const body = homeMode === 'skills' ? renderSkills()
+    : homeMode === 'library' ? renderLibrary()
+    : `<div class="gallery-head">
         <div class="cats">${['全部', '品牌片', '产品讲解', '实验短片', '竖版'].map(f => `<button data-f="${f}" class="${homeFilter === f ? 'active' : ''}">${f}</button>`).join('')}</div>
         <input class="search" id="homeSearch" placeholder="搜索项目" value="${esc(homeQuery)}">
       </div>
-      <div class="cards" id="cards">${projectCards()}</div>
-    `}
+      <div class="cards" id="cards">${projectCards()}</div>`;
+  main.innerHTML = `<div class="wrap">
+    <div class="hero">
+      <h1>审片台</h1>
+      <div class="sub">打开项目看片、在画面上写意见、批准交付；创作与修改由智能体通过 MCP 完成</div>
+    </div>
+    ${homeMode === 'projects' ? `<div class="composer">
+      <textarea id="briefBox" placeholder="把需求交给你的智能体；这里只生成一段提示词，不创作内容。"></textarea>
+      <div class="composer-bar">
+        <span class="chip primary">✦ Agent 模式</span><span class="spacer"></span>
+        <span class="chip">CodeVideo MCP</span>
+        <button class="send" id="sendBrief" title="复制任务提示词">↑</button>
+      </div>
+    </div>` : ''}
+    ${body}
   </div>`;
 
-  main.querySelectorAll('.segment button').forEach(b => b.onclick = () => {
-    homeMode = b.dataset.mode;
-    if (!['methods', 'materials', 'assets', 'workflows', 'skills', 'library'].includes(homeMode)) current = null;
-    renderHome();
-  });
   main.querySelectorAll('.cats button').forEach(b => b.onclick = () => { homeFilter = b.dataset.f; renderHome(); });
-  main.querySelectorAll('[data-mcat]').forEach(b => b.onclick = () => {
-    const cat = b.dataset.mcat;
-    main.querySelectorAll('.pcard[data-method]').forEach(c => { c.style.display = !cat || c.dataset.cat === cat ? '' : 'none'; });
-  });
   const hs = $('#homeSearch');
   if (hs) hs.oninput = () => {
     homeQuery = hs.value;
@@ -743,24 +624,17 @@ async function loadAll() {
   if (d) renderShell(d); else renderHome();
 }
 
-$('#styleQuery').addEventListener('input', () => { clearTimeout(window._st); window._st = setTimeout(loadStyles, 250); });
 $('#homeBtn').onclick = () => { current = null; homeMode = 'projects'; renderHome(); };
 document.querySelectorAll('.nav-item').forEach(n => n.onclick = () => {
   document.querySelectorAll('.nav-item').forEach(x => x.classList.remove('active'));
   n.classList.add('active');
   const nav = n.dataset.nav;
-  if (nav === 'styles') { $('#styleQuery').focus(); return; }
-  homeMode = nav === 'tools' ? 'tools' : nav === 'methods' ? 'methods' : nav === 'materials' ? 'materials' : nav === 'assets' ? 'assets' : nav === 'workflows' ? 'workflows' : nav === 'skills' ? 'skills' : nav === 'library' ? 'library' : 'projects';
-  if (!['methods', 'materials', 'assets', 'workflows', 'skills', 'library'].includes(homeMode)) current = null;
+  homeMode = nav === 'skills' || nav === 'library' ? nav : 'projects';
+  if (homeMode === 'projects') { current = null; tab = 'overview'; }
   renderHome();
 });
-$('#promoClose').onclick = () => { $('.promo').style.display = 'none'; $('#app').style.minHeight = '100vh'; };
 api('/api/health').then(h => { $('#health').textContent = `workspace: ${h.workspace}`; });
-loadStyles();
-loadMethods().then(loadAll).catch(loadAll);
-loadWorkflows().catch(() => {});
-loadMaterials().catch(() => {});
-loadAssets().catch(() => {});
+loadAll();
 loadSkills().catch(() => {});
 loadLibrary().catch(() => {});
 
