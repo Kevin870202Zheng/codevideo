@@ -54,6 +54,10 @@ export const specSchema = z.object({
     size: z.number().min(0.02).max(0.06).optional(),
     anchor: z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }).optional()
   }).passthrough().optional(),
+  titleStyle: z.object({
+    outline: z.boolean().optional(),
+    shadow: z.boolean().optional()
+  }).passthrough().optional(),
   voice: z.object({
     assetId: z.string().optional(),
     storedPath: z.string(),

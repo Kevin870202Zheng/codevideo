@@ -20,6 +20,7 @@
     "check:annotations": "node scripts/annotation-check.mjs",
     "check:voice": "node scripts/voice-check.mjs",
     "check:layout-edit": "node scripts/layout-edit-check.mjs",
+    "check:title-style": "node scripts/title-style-check.mjs",
     "check:complete": "node scripts/complete-check.mjs",
     "check:color": "node scripts/color-check.mjs",
     "styles:check": "node scripts/check-styles.mjs"
