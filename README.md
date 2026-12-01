@@ -14,6 +14,18 @@
 
 人提的意见以「待处理批注」的形式进入项目：智能体读取 `video://projects/{id}/review` 资源（或使用 `apply-review` 提示词），逐条做最小改动，再用 `feedback(action:"resolve")` 回写处理结果。
 
+## 作品与版本
+
+一个短片是**作品（work）**，每次迭代是它的一个**版本（version）**。每个项目都是一个版本，带 `workId` 与 `versionNo`；同一主题的多次重做在审片台里归到同一部作品，而不是散成几个互不相干的项目。
+
+- `project(action:"create")` 可带 `workId` / `versionNote`，把新项目作为某作品的新版本。
+- `project(action:"fork")` 现在是「同一作品的下一版」：沿用同一个 workId 和标题，不生成 `(fork)` 后缀的独立片子。
+- `project(action:"works")` / `project(action:"work")` 查询作品与版本谱系。
+- 审片台首页默认「按作品」分组，可切「按项目」；点作品进入版本列表，点版本进入审片；审片页顶部可直接跳转 v1/v2/v3，历史页列出版本谱系。
+- 已有项目首次读取时按标题归组（`_works.json`），并回写 workId / versionNo，不丢数据。
+
+`npm run check:works` 验证迁移、查询、fork 与幂等性。
+
 ## 两层架构
 
 **证据型验证与代码素材**

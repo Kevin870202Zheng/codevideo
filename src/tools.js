@@ -28,6 +28,7 @@ import {
   buildComparison, saveComparisonResult, loadComparisonResult, listComparisons
 } from './director.js';
 import { setPath, getPath, truncate, now, humanBytes, makeId, previewSizeFor as previewSize } from './util.js';
+import { listWorks, readWork, workOfProject, attachProject, createVersion } from './works.js';
 import { listSkills, readSkill, recommendSkills, applySkill, createSkillDraft, verifySkill, promoteSkill, deprecateSkill, exportSkillPack, checkSkillPack } from './skills.js';
 import {
   listWorkflows, readWorkflow, createWorkflow, runWorkflow,
@@ -150,7 +151,7 @@ function wrap(fn) {
 // ---------------------------------------------------------------------------
 
 const DOMAIN_INFO = {
-  project: 'Create, inspect or fork a project workspace.',
+  project: 'Create, inspect and version projects. A work is a film; each project is one version of it.',
   style: 'Search and read the 341-style library; deterministic recommendations.',
   plan: 'Turn a brief into a storyboard or a full creative plan; apply an approved plan.',
   spec: 'Read and edit spec.json fields; validate the spec schema.',
@@ -498,12 +499,35 @@ export async function registerTools(server) {
       resolution: z.enum(['720p', '1080p', '4K']).optional(),
       bpm: z.number().min(40).max(200).optional(),
       styleIds: z.array(z.string()).optional(),
-      audio: z.object({ type: z.enum(['none', 'bgm', 'sfx', 'voice', 'voice+bgm']).optional(), music: z.string().optional() }).optional()
+      audio: z.object({ type: z.enum(['none', 'bgm', 'sfx', 'voice', 'voice+bgm']).optional(), music: z.string().optional() }).optional(),
+      workId: z.string().optional().describe('Add this project as a new version of an existing work.'),
+      versionNote: z.string().optional().describe('What changed in this version.')
     }
   }, wrap(async (a) => {
     const r = await createProject(a);
-    log('created', r.projectId);
-    return pack(withNext(r.projectId, { ...r, stage: 'brief' }));
+    const work = await attachProject({ projectId: r.projectId, workId: a.workId || null, note: a.versionNote || '' });
+    log('created', r.projectId, 'work', work.id);
+    return pack(withNext(r.projectId, {
+      ...r, stage: 'brief', workId: work.id,
+      versionNo: work.versions[work.versions.length - 1].no, work
+    }));
+  }));
+
+  defineTool('project.works', {
+    description: 'List works (films) with their versions, newest first. One work groups every iteration of the same film.',
+    inputSchema: { keyword: z.string().optional(), limit: z.number().min(1).max(200).optional() }
+  }, wrap(async ({ keyword, limit }) => pack({
+    ok: true, works: await listWorks({ keyword: keyword || '', limit: limit || 100 })
+  })));
+
+  defineTool('project.work', {
+    description: 'Read one work with its full version list, or resolve the work a project belongs to.',
+    inputSchema: { workId: z.string().optional(), projectId: z.string().optional() }
+  }, wrap(async ({ workId, projectId }) => {
+    if (!workId && !projectId) throw Object.assign(new Error('workId or projectId required'), { code: 'WORK_ID_REQUIRED' });
+    const work = workId ? await readWork(workId) : await workOfProject(projectId);
+    if (!work) throw Object.assign(new Error(`No work for ${projectId}`), { code: 'WORK_NOT_FOUND' });
+    return pack({ ok: true, work });
   }));
 
   defineTool('project.get', {
@@ -527,16 +551,11 @@ export async function registerTools(server) {
   }));
 
   defineTool('project.fork', {
-    description: 'Fork a project into an A/B variant, copying spec, scene and decisions.',
-    inputSchema: { projectId: z.string(), name: z.string().optional() }
-  }, wrap(async ({ projectId, name }) => {
-    const src = projectDir(projectId);
-    const id = makeId('p');
-    await fsp.cp(src, projectDir(id), { recursive: true });
-    const meta = JSON.parse(await fsp.readFile(path.join(projectDir(id), 'project.json'), 'utf8'));
-    meta.id = id; meta.title = name || `${meta.title} (fork)`; meta.stage = 'brief'; meta.updatedAt = now();
-    await fsp.writeFile(path.join(projectDir(id), 'project.json'), JSON.stringify(meta, null, 2));
-    return pack(withNext(id, { projectId: id, forkedFrom: projectId, stage: 'brief' }));
+    description: 'Create the next VERSION of the same film: copy the project into a new project under the same work, keeping workId and title.',
+    inputSchema: { projectId: z.string(), note: z.string().optional(), name: z.string().optional() }
+  }, wrap(async ({ projectId, note, name }) => {
+    const r = await createVersion({ projectId, note: note || '', name: name || null });
+    return pack(withNext(r.projectId, { ...r, stage: 'brief' }));
   }));
 
   defineTool('style.list', {
@@ -1880,6 +1899,7 @@ function facetCounts(items, values) {
     messages: [{ role: 'user', content: { type: 'text', text: [
       'You are planning a code-generated video. No video model is available; your job is to write/revise code and call MCP tools.',
       'User brief: ' + brief,
+      'Version rule: a film is a work. For the first pass use project.create; for every later iteration of the same film use project.fork so it becomes v2/v3 of the same work, not a separate project. Use project.works to see existing works before starting.',
       '',
       'Workflow: style.recommend -> style.read -> plan.storyboard -> (get human confirmation on shots and three angles) -> scene.build -> preview.stills -> render.estimate -> (get human confirmation) -> render.start -> render.status -> qa.report -> spec.set/scene.patch for revisions -> deliver.export with human approvalToken.',
       'Taste rules: first pick a concrete reference style; learn rhythm and palette without copying content; generate three narration angles; align cuts to BPM; make transitions grow out of the previous shot; product demos must use the real logo/screenshots/brand color; look at preview images before approving.',

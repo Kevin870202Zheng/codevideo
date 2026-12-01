@@ -1,10 +1,11 @@
 const $ = s => document.querySelector(s);
 const main = $('#main');
 let current = null, tab = 'overview', homeMode = 'projects', homeFilter = '全部', homeQuery = '';
+let groupMode = 'work', workViewId = null;
 let lastDetail = null, tlSelected = null, tlFrameSeq = 0, tlRevision = null, tlFocusT = null, tlLastT = null;
 const CAMERA_OPTIONS = [['static', '静止'], ['slow-push', '缓慢推进'], ['pull-back', '缓慢拉远'], ['pan-left', '左移'], ['pan-right', '右移']];
 const TRANSITION_OPTIONS = [['polygon', '多边形擦除（默认）'], ['dip', '淡入背景色'], ['wipe-left', '左向擦除'], ['wipe-right', '右向擦除'], ['cut', '硬切（无转场）']];
-let projectsCache = [], methodsCache = [], workflowsCache = [], materialsCache = [], assetsCache = [], skillsCache = [], libraryCache = [];
+let projectsCache = [], methodsCache = [], workflowsCache = [], materialsCache = [], assetsCache = [], skillsCache = [], libraryCache = [], worksCache = [];
 
 async function api(p, opts) {
   const r = await fetch(p, opts);
@@ -56,6 +57,11 @@ async function loadProjects() {
 
 
 
+async function loadWorks() {
+  const r = await api('/api/works');
+  worksCache = r.works || [];
+}
+
 async function loadSkills() {
   const r = await api('/api/skills');
   skillsCache = r.skills || [];
@@ -72,6 +78,50 @@ async function loadDetail() {
 }
 
 /* ---------- home ---------- */
+function workCards() {
+  const kw = homeQuery.trim().toLowerCase();
+  const list = worksCache.filter(w => !kw || `${w.title} ${w.brief}`.toLowerCase().includes(kw));
+  if (!list.length) return '<div class="empty" style="margin-top:40px">还没有作品。让智能体用 project(create) 创建，再用 project(fork) 迭代版本。</div>';
+  return list.map(w => {
+    const v = w.latest || {};
+    const thumb = `/api/projects/${v.projectId}/file?path=${encodeURIComponent(`renders/${v.revision}/contact.png`)}`;
+    const pill = v.stage === 'delivered' ? '<span class="pill ok">已交付</span>' :
+      v.stage === 'qa' ? '<span class="pill warn">待审阅</span>' : `<span class="pill">${esc(v.stage || 'brief')}</span>`;
+    return `<div class="pcard" data-work="${esc(w.id)}">
+      <div class="thumb"><img src="${thumb}" alt="" onerror="this.parentElement.innerHTML='<div class=ph>暂无预览帧</div>'"></div>
+      <div class="meta"><div class="ttl">${esc(w.title)} <span class="pill ok">v${w.versionCount}</span></div>
+        <div style="font-size:11px;color:var(--dim);margin-top:4px">${esc(w.brief || '')}</div>
+        <div class="line">${pill}<span>${new Date(w.updatedAt || w.createdAt || Date.now()).toLocaleDateString('zh-CN')}</span><span class="rev">v${v.no || 1} · ${esc(v.revision || '')}</span></div>
+      </div></div>`;
+  }).join('');
+}
+
+function renderWorkView() {
+  const w = worksCache.find(x => x.id === workViewId);
+  if (!w) { workViewId = null; renderHome(); return; }
+  main.innerHTML = `<div class="wrap">
+    <div class="head"><button class="back" id="workBack">← 返回作品列表</button>
+      <h1>${esc(w.title)}</h1><span class="badge">${w.versionCount} 个版本</span></div>
+    <div class="notice">同一个作品的每一次迭代都是一个版本。点开任一版本进入审片台看画面、写意见、批准交付。</div>
+    <div class="versions">${w.versions.map(v => {
+      const thumb = `/api/projects/${v.projectId}/file?path=${encodeURIComponent(`renders/${v.revision}/contact.png`)}`;
+      const pill = v.stage === 'delivered' ? '<span class="pill ok">已交付</span>' :
+        v.stage === 'qa' ? '<span class="pill warn">待审阅</span>' : `<span class="pill">${esc(v.stage || 'brief')}</span>`;
+      return `<div class="vcard" data-goproj="${esc(v.projectId)}">
+        <div class="thumb"><img src="${thumb}" alt="" onerror="this.parentElement.innerHTML='<div class=ph>暂无预览帧</div>'"></div>
+        <div class="meta"><div class="ttl">版本 v${v.no} ${pill}</div>
+          <div style="font-size:11px;color:var(--muted);margin-top:4px">${esc(v.note || '未记录改动说明')}</div>
+          <div class="line"><span>${esc(v.revision)} · ${new Date(v.updatedAt || v.createdAt || Date.now()).toLocaleDateString('zh-CN')}</span><span style="margin-left:auto">进入审片 →</span></div>
+        </div></div>`;
+    }).join('')}</div>
+  </div>`;
+  const back = $('#workBack');
+  if (back) back.onclick = () => { workViewId = null; renderHome(); };
+  main.querySelectorAll('.vcard').forEach(c => c.onclick = () => {
+    current = c.dataset.goproj; workViewId = null; tab = 'overview'; loadAll();
+  });
+}
+
 function projectCards() {
   const kw = homeQuery.trim().toLowerCase();
   let list = projectsCache.filter(p => !kw || p.title.toLowerCase().includes(kw));
@@ -209,9 +259,10 @@ function renderHome() {
     : homeMode === 'library' ? renderLibrary()
     : `<div class="gallery-head">
         <div class="cats">${['全部', '品牌片', '产品讲解', '实验短片', '竖版'].map(f => `<button data-f="${f}" class="${homeFilter === f ? 'active' : ''}">${f}</button>`).join('')}</div>
-        <input class="search" id="homeSearch" placeholder="搜索项目" value="${esc(homeQuery)}">
+        <input class="search" id="homeSearch" placeholder="搜索作品或项目" value="${esc(homeQuery)}">
+        <div class="viewtoggle"><button data-group="work" class="${groupMode === 'work' ? 'active' : ''}">按作品</button><button data-group="project" class="${groupMode === 'project' ? 'active' : ''}">按项目</button></div>
       </div>
-      <div class="cards" id="cards">${projectCards()}</div>`;
+      <div class="cards" id="cards">${groupMode === 'work' ? workCards() : projectCards()}</div>`;
   main.innerHTML = `<div class="wrap">
     <div class="hero">
       <h1>审片台</h1>
@@ -235,6 +286,8 @@ function renderHome() {
     $('#cards').innerHTML = projectCards();
     $('#cards').querySelectorAll('.pcard').forEach(c => c.onclick = () => { current = c.dataset.id; tab = 'overview'; loadAll(); });
   };
+  main.querySelectorAll('[data-group]').forEach(b => b.onclick = () => { groupMode = b.dataset.group; renderHome(); });
+  main.querySelectorAll('.pcard[data-work]').forEach(c => c.onclick = () => { workViewId = c.dataset.work; renderWorkView(); });
   main.querySelectorAll('[data-fsearch]').forEach(inp => inp.oninput = () => {
     if (inp.dataset.fsearch === 'skill') skillQuery = inp.value; else libQuery = inp.value;
     refreshResults();
@@ -264,10 +317,12 @@ function renderShell(d) {
         <h1>${esc(d.project.title)}</h1>
         <span class="badge ${cls}">${esc(stage)}</span>
         <span class="badge">${esc(d.project.revision)}</span>
+        ${d.work ? `<span class="badge ok">版本 v${d.project.versionNo || '?'} / ${d.work.versionCount}</span>` : ''}
         <span id="newRev"></span>
         <span class="badge ok">QA ${qa.score ?? '—'}</span>
         <span style="color:var(--dim);font-size:11px">${esc(d.project.id)}</span>
       </div>
+      ${d.work ? `<div class="verline">作品 <b>${esc(d.work.title)}</b> · ${d.work.versions.map(v => `<button class="vjump ${v.projectId === d.project.id ? 'active' : ''}" data-goproj="${esc(v.projectId)}">v${v.no}${v.stage === 'delivered' ? ' ✓' : ''}</button>`).join('')}</div>` : ''}
       <div class="notice">这是人工审阅界面。机器只证明“没坏”；好不好看需要你亲眼看、亲耳听。导出必须点击下方批准。</div>
       <div class="tabs">
         ${['overview', 'plan', 'shots', 'timeline', 'live', 'spec', 'qa', 'director', 'history'].map(t => `<div class="tab ${tab === t ? 'active' : ''}" data-tab="${t}">${{ overview: '概览', plan: '创作计划', shots: '分镜', timeline: '时间轴', live: '实时预览', spec: '规格源码', qa: 'QA 与成片', director: '导演审阅', history: '决策记录' }[t]}</div>`).join('')}
@@ -275,6 +330,7 @@ function renderShell(d) {
       <div id="pane"></div>
     </div>`;
   $('#homeBack').onclick = () => { current = null; renderHome(); };
+  main.querySelectorAll('[data-goproj]').forEach(b => b.onclick = () => { current = b.dataset.goproj; tab = 'overview'; loadAll(); });
   main.querySelectorAll('.tab').forEach(el => el.onclick = () => { tab = el.dataset.tab; renderShell(d); renderPane(d); });
   renderPane(d);
 }
@@ -381,7 +437,9 @@ function renderPane(d) {
       <div class="card"><h2>A/B 对比</h2>${(dr.comparisons || []).length ? dr.comparisons.map(c => `<div style="margin-bottom:12px"><b>${esc(c.a)} vs ${esc(c.b)}</b> · winner: ${esc(c.winner || '未定')}<br><img class="contact" src="/api/projects/${current}/file?path=${encodeURIComponent(`${c.dir}/side_hook.jpg`)}" onerror="this.style.display='none'"></div>`).join('') : '<span style="color:var(--muted)">尚无对比</span>'}</div>
     </div></div>`;
   } else {
-    pane.innerHTML = `<div class="card"><h2>决策记录</h2><pre id="hist">加载中…</pre></div>`;
+    const lineage = d.work ? `<div class="card"><h2>作品版本 · ${esc(d.work.title)}</h2>
+      ${d.work.versions.map(v => `<div class="vrow"><b>v${v.no}</b> ${esc(v.projectId)} · ${esc(v.stage)} · ${esc(v.revision)} · ${esc(v.note || '')} ${v.projectId === d.project.id ? '<span class="pill ok">当前</span>' : ''}</div>`).join('')}</div>` : '';
+    pane.innerHTML = lineage + `<div class="card"><h2>决策记录</h2><pre id="hist">加载中…</pre></div>`;
     fetch(`/api/projects/${current}/file?path=history/decisions.md`).then(r => r.text()).then(t => { const el = $('#hist'); if (el) el.textContent = t; });
   }
 }
@@ -721,9 +779,11 @@ document.querySelectorAll('.nav-item').forEach(n => n.onclick = () => {
   renderHome();
 });
 api('/api/health').then(h => { $('#health').textContent = `workspace: ${h.workspace}`; });
-loadAll();
-loadSkills().catch(() => {});
-loadLibrary().catch(() => {});
+Promise.all([
+  loadWorks().catch(() => {}),
+  loadSkills().catch(() => {}),
+  loadLibrary().catch(() => {})
+]).then(loadAll).catch(loadAll);
 
 main.addEventListener('click', async ev => {
   const chip = ev.target.closest('[data-fdim]');

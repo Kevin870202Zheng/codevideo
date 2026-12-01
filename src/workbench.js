@@ -7,6 +7,7 @@ import { getProject, listProjects, saveSpec, issueApproval, projectDir, formatAr
 import { styleList, styleStats } from './styles.js';
 import { loadVerdict, loadFixPlan, resolveTaste, listComparisons } from './director.js';
 import { listSkills, deprecateSkill } from './skills.js';
+import { listWorks, readWork, workOfProject } from './works.js';
 import { listWorkflows, runWorkflow, workflowStatus, resumeWorkflow } from './workflow.js';
 import { proposePlan, savePlan, loadPlan, issuePlanApproval } from './plan.js';
 
@@ -180,6 +181,14 @@ export async function startWorkbench() {
         return json(res, { materials: await listSkills({ kind: 'material' }) });
       }
 
+      if (p === '/api/works' && req.method === 'GET') {
+        return json(res, { works: await listWorks({ keyword: u.searchParams.get('keyword') || '' }) });
+      }
+      const workMatch = p.match(/^\/api\/works\/([^/]+)$/);
+      if (workMatch && req.method === 'GET') {
+        return json(res, { work: await readWork(workMatch[1]) });
+      }
+
       if (p === '/api/skills' && req.method === 'GET') {
         return json(res, { skills: await listSkills({
           kind: u.searchParams.get('kind') || '',
@@ -273,7 +282,8 @@ export async function startWorkbench() {
             ? { verdict: verdict.verdict, ship: !!verdict.ship, p0: p0.length, message: p0.length ? `导演评审发现 ${p0.length} 个 P0 问题` : '导演建议再改一版' }
             : null;
           return json(res, {
-            project: { id: meta.id, title: meta.title, stage: meta.stage, revision: rev, updatedAt: meta.updatedAt },
+            project: { id: meta.id, title: meta.title, stage: meta.stage, revision: rev, updatedAt: meta.updatedAt, workId: meta.workId || null, versionNo: meta.versionNo || null },
+            work: await workOfProject(id),
             spec: meta.spec,
             qa,
             artifacts,

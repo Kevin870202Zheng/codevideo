@@ -50,7 +50,9 @@ export async function createProject(input) {
     createdAt: now()
   };
   await writeJson(path.join(dir, 'project.json'), {
-    id, title: spec.title, stage: 'brief', revision: 'r000', createdAt: spec.createdAt, updatedAt: now()
+    id, title: spec.title, stage: 'brief', revision: 'r000', createdAt: spec.createdAt, updatedAt: now(),
+    ...(input.workId ? { workId: input.workId } : {}),
+    ...(Number.isInteger(input.versionNo) ? { versionNo: input.versionNo } : {})
   });
   await writeJson(path.join(dir, 'spec.json'), spec);
   await fsp.writeFile(path.join(dir, 'history/decisions.md'), `# ${spec.title}\n\n`);

@@ -28,6 +28,7 @@
     "check:tools": "node scripts/tool-inventory.mjs",
     "import:first-light": "node scripts/firstlight-import.mjs",
     "curate": "node scripts/curate-library.mjs",
+    "check:works": "node scripts/work-check.mjs",
     "check:complete": "node scripts/complete-check.mjs",
     "check:color": "node scripts/color-check.mjs",
     "styles:check": "node scripts/check-styles.mjs"
