@@ -40,16 +40,22 @@ function copy(text) {
 async function loadProjects() {
   const { projects } = await api('/api/projects');
   projectsCache = projects;
+}
+
+// The sidebar shows works, never individual project versions.
+function renderRecentWorks() {
   const box = $('#projects');
-  box.innerHTML = projects.length ? projects.map(p =>
-    `<div class="item ${current === p.id ? 'active' : ''}" data-id="${p.id}">
-       <div class="t">${esc(p.title)}</div>
-       <div class="s">${esc(p.stage)} · ${esc(p.revision)}</div>
-     </div>`).join('') : '<div class="s" style="padding:8px;color:var(--muted)">还没有项目</div>';
+  if (!box) return;
+  box.innerHTML = worksCache.length ? worksCache.map(w => {
+    const v = w.latest || {};
+    return `<div class="item ${workViewId === w.id ? 'active' : ''}" data-work="${esc(w.id)}">
+       <div class="t">${esc(w.title)}</div>
+       <div class="s">v${w.versionCount} · ${esc(v.stage || 'draft')} · ${esc(v.revision || '')}</div>
+     </div>`;
+  }).join('') : '<div class="s" style="padding:8px;color:var(--muted)">还没有作品</div>';
   box.querySelectorAll('.item').forEach(el => el.onclick = () => {
-    current = el.dataset.id; tab = 'overview';
-    document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
-    loadAll();
+    workViewId = el.dataset.work; current = null;
+    renderWorkView();
   });
 }
 
@@ -60,6 +66,7 @@ async function loadProjects() {
 async function loadWorks() {
   const r = await api('/api/works');
   worksCache = r.works || [];
+  renderRecentWorks();
 }
 
 async function loadSkills() {
@@ -821,4 +828,7 @@ main.addEventListener('click', async ev => {
     } catch (e) { toast('标记失败：' + e.message); }
   }
 });
-setInterval(loadProjects, 8000);
+setInterval(() => {
+  loadWorks().catch(() => {});
+  loadProjects().catch(() => {});
+}, 8000);
