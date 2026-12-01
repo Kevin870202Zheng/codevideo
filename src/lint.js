@@ -3,6 +3,17 @@ import { validateSpec } from './schema.js';
 import { validateScene } from './validator.js';
 import { now } from './util.js';
 import { checkTextLayout, checkTextContrast } from './layout.js';
+import { loadProjectFont } from './fonts.js';
+import { readGlyphMap, missingGlyphs } from './glyphs.js';
+
+function specTexts(spec) {
+  const shots = spec.shots && typeof spec.shots === 'object' ? Object.values(spec.shots) : [];
+  return [
+    ...shots.flatMap(s => [s?.text, s?.caption]),
+    ...(Array.isArray(spec.captions) ? spec.captions.map(c => c?.text) : []),
+    spec.hook?.text, spec.hook?.cta
+  ].filter(x => typeof x === 'string').join('');
+}
 
 /**
  * Unified project lint: spec schema + scene structure. Structural errors block
@@ -24,6 +35,18 @@ export async function lintProject(id, { runtime = false } = {}) {
   }
   if (!Array.isArray(spec.shotOrder) || !spec.shotOrder.length) {
     warnings.push({ scope: 'spec', code: 'NO_SHOTS', message: 'no shotOrder yet; run plan(action:"storyboard") for timed shots' });
+  }
+
+  const drawn = specTexts(spec);
+  const font = await loadProjectFont(id);
+  if (font) {
+    const hasGlyph = readGlyphMap(Buffer.from(font.base64, 'base64'));
+    const missing = hasGlyph ? missingGlyphs(hasGlyph, drawn) : null;
+    if (missing?.length) {
+      warnings.push({ scope: 'spec', code: 'GLYPH_MISSING', message: `绑定字体「${font.family}」缺少 ${missing.length} 个字符：${missing.slice(0, 20).join(' ')}，这些字会渲染成空白方框。换一个覆盖更广的字体（asset(action:"bind", target:"font")）。` });
+    }
+  } else if (/[^\x00-\x7f]/.test(drawn)) {
+    warnings.push({ scope: 'spec', code: 'FONT_NOT_BOUND', message: '文字含非 ASCII 字符但未绑定字体；渲染依赖本机系统字体，换一台机器可能不同。用 asset(action:"bind", target:"font") 绑定字体。' });
   }
 
   const sceneExists = await projectFileExists(id, 'scene/index.html');

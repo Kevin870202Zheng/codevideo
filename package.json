@@ -22,6 +22,7 @@
     "check:layout-edit": "node scripts/layout-edit-check.mjs",
     "check:title-style": "node scripts/title-style-check.mjs",
     "check:contrast": "node scripts/contrast-check.mjs",
+    "check:glyphs": "node scripts/glyph-check.mjs",
     "check:complete": "node scripts/complete-check.mjs",
     "check:color": "node scripts/color-check.mjs",
     "styles:check": "node scripts/check-styles.mjs"

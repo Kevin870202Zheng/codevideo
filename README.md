@@ -209,7 +209,7 @@ window.renderAt = (t) => { /* 只依赖 t，画一帧 */ };
 - Score 编译成确定性立体声事件：pad / kick / snare / bass / hat / shaker / arp / pluck / sweep / impact，带混响、侧链、饱和、M/S 展宽，two-pass loudnorm 到目标 LUFS。`align:"bar"` 把切点吸附到节拍网格。
 - `render(action:"start")` 的 `profile.quality:"high"` 开启 2× 超采样，`profile.motionBlur:true` 开启 3 帧运动模糊。
 - 工作台 QA 页提供动态预览（480p/12fps）、波形图和可听音轨；`qa(action:"beauty")` 给出亮度/对比度/饱和度/画面变化度/节拍对齐的启发式建议。
-- 标题可读性：`spec.titleStyle` 的 `outline`（深色描边）与 `shadow`（柔和阴影）默认关闭，开启后标题在明亮画面上仍可读。智能体用 `spec(action:"set", path:"titleStyle.outline", value:true)` 设置；`npm run check:title-style` 验证。运行时 lint（`verify(action:"lint", runtime:true)`）会按带美术层的成片检查每段文字的对比度（文字与背景 90 分位亮度之比，低于 3:1 给出 `TEXT_LOW_CONTRAST` 警告，不阻塞渲染）；有描边的文字按描边颜色计算。`npm run check:contrast` 验证。
+- 标题可读性：`spec.titleStyle` 的 `outline`（深色描边）与 `shadow`（柔和阴影）默认关闭，开启后标题在明亮画面上仍可读。智能体用 `spec(action:"set", path:"titleStyle.outline", value:true)` 设置；`npm run check:title-style` 验证。运行时 lint（`verify(action:"lint", runtime:true)`）会按带美术层的成片检查每段文字的对比度（文字与背景 90 分位亮度之比，低于 3:1 给出 `TEXT_LOW_CONTRAST` 警告，不阻塞渲染）；有描边的文字按描边颜色计算。`npm run check:contrast` 验证。字形覆盖：绑定字体时，lint 读取字体的 cmap，列出文字中字体画不出的字符（`GLYPH_MISSING`，警告，渲染会变成空白方框）；未绑定字体却含非 ASCII 文字时给出 `FONT_NOT_BOUND`，因为渲染依赖本机系统字体。`npm run check:glyphs` 验证。
 - `brand(action:"memory")` 把审过的 look + score 按品牌存到 `_brandMemory.json`，下一条片直接 `apply`。
 - `reference(action:"extract")` 从品牌官网抓配色和字体，生成 look/score 初稿；`samples(action:"list")` 列出代码生成的 CC0 音效库。
 
