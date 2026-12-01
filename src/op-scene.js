@@ -112,7 +112,14 @@ window.renderAt=function(t){
  x.save();window.applyCamera(x,cm,W,H);
  (shot.cast||[]).forEach(function(ca){
   var action=ca.action||'stand',pose=window.poseAt(DATA.actions,DATA.poses,action,local);
-  window.drawFigure(x,pose,{x:W*(ca.x==null?0.5:ca.x),y:H*(ca.y==null?0.72:ca.y),scale:1.9,palette:(DATA.cast[0]||{}).palette||{},t:t,boil:0.8});
+  var v=pose.__v||{},speed=Math.abs(v.armL||0)+Math.abs(v.armR||0)+Math.abs(v.torso||0)+Math.abs(v.legL||0)+Math.abs(v.legR||0);
+  var px=W*(ca.x==null?0.5:ca.x),py=H*(ca.y==null?0.72:ca.y),sc=(ca.scale||2.8);
+  // After-images during fast movement: three earlier poses, fading out.
+  if(speed>18){for(var g=3;g>=1;g--){
+   var gp=window.poseAt(DATA.actions,DATA.poses,action,Math.max(0,local-0.035*g));
+   window.drawFigure(x,gp,{x:px-6*g,y:py,scale:sc,palette:(DATA.cast[0]||{}).palette||{},t:t,boil:0.8,alpha:0.10*(4-g)/3,trail:0});
+  }}
+  window.drawFigure(x,pose,{x:px,y:py,scale:sc,palette:(DATA.cast[0]||{}).palette||{},t:t,boil:0.8,trail:speed>24?1:0});
  });
  (shot.fx||[]).forEach(function(f){fx(f,t,shot);});
  x.restore();
