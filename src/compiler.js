@@ -109,7 +109,7 @@ export function compileScene(spec, { style = null, width = 1920, height = 1080, 
   lines.push('function particles(t,color){for(var i=0;i<PARTICLES.length;i++){var q=PARTICLES[i];var x=(q.x+Math.sin(t*q.sp+q.ph)*0.03)*W;var y=(q.y+Math.cos(t*q.sp*0.7+q.ph)*0.04)*H;var a=0.08+0.18*(0.5+0.5*Math.sin(t*2+q.ph));ctx.fillStyle=rgba(color,a);if(q.sh){ctx.fillRect(x,y,q.s,q.s);}else{ctx.beginPath();ctx.arc(x,y,q.s,0,6.283);ctx.fill();}}}');
   lines.push('function wrapText(str,maxWidth){var out=[],cur="";for(var i=0;i<str.length;i++){var ch=str[i];if(ch==="\\n"){if(cur)out.push(cur);cur="";continue;}var test=cur+ch;if(ctx.measureText(test).width>maxWidth&&cur){out.push(cur);cur=ch;}else{cur=test;}}if(cur)out.push(cur);return out;}');
   lines.push('function core(shot,p,t){');
-  lines.push('  var SX=W*(shot.shape?shot.shape.x:0.5),SY=H*(shot.shape?shot.shape.y:0.47);');
+  lines.push('  var SP=shot.shape||shot.layout;var SX=W*(SP?SP.x:0.5),SY=H*(SP?SP.y:0.47);');
   lines.push('  var beat=(t*BPM/60)%1, pulse=Math.exp(-beat*6);');
   lines.push('  var e=ease(clamp(p*1.15,0,1));');
   lines.push('  var radius=Math.min(W,H)*(0.13+0.05*e+0.012*pulse);');
