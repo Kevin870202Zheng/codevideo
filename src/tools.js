@@ -186,7 +186,7 @@ const STANDALONE_TOOLS = new Map([
 
 const WRITE_TOOLS = new Set([
   'project.create', 'project.fork',
-  'plan.storyboard', 'plan.propose', 'plan.apply', 'plan.story-circle', 'plan.color-script',
+  'plan.storyboard', 'plan.propose', 'plan.apply', 'plan.story-circle', 'plan.color-script', 'plan.op-rig', 'plan.op-shotlist',
   'spec.set', 'spec.timeline', 'spec.captions', 'feedback.annotate', 'feedback.resolve', 'feedback.update', 'feedback.delete',
   'scene.build', 'scene.patch', 'scene.patch-code',
   'render.start',
@@ -605,6 +605,24 @@ export async function registerTools(server) {
     return pack(withNext(projectId, { projectId, revision, beats: normalized }));
   }));
 
+  defineTool('plan.op-rig', {
+    description: 'Write the original OP character rig: skeleton nodes, poses and action keyframes into spec.op.cast/poses/actions.',
+    inputSchema: {
+      projectId: z.string(),
+      cast: z.array(z.object({ id: z.string(), height: z.number().optional(), palette: z.record(z.any()).optional() })).min(1),
+      poses: z.record(z.record(z.number())),
+      actions: z.record(z.array(z.object({ t: z.number(), pose: z.string(), easing: z.string().optional() })))
+    }
+  }, wrap(async ({ projectId, cast, poses, actions }) => {
+    const meta = await getProject(projectId);
+    const spec = JSON.parse(JSON.stringify(meta.spec || {}));
+    spec.op = spec.op || {};
+    spec.op.cast = cast; spec.op.poses = poses; spec.op.actions = actions;
+    await saveSpec(projectId, spec, 'plan.op-rig');
+    const revision = await nextRevision(projectId, 'plan.op-rig');
+    return pack(withNext(projectId, { projectId, revision, cast: cast.length, poses: Object.keys(poses).length, actions: Object.keys(actions).length }));
+  }));
+
   defineTool('plan.color-script', {
     description: 'Write a scene-by-scene color script (shotId, hue, temp, saturation, reason). Look.apply can consume it later; kept in spec as the single source of truth.',
     inputSchema: {
@@ -624,6 +642,27 @@ export async function registerTools(server) {
     await saveSpec(projectId, spec, 'plan.color-script');
     const revision = await nextRevision(projectId, 'plan.color-script');
     return pack(withNext(projectId, { projectId, revision, shots: spec.colorScript }));
+  }));
+
+  defineTool('plan.op-shotlist', {
+    description: 'Write the beat-synced OP shot list into spec.op.shotlist: each shot has time, camera move, character action, background, fx and title.',
+    inputSchema: {
+      projectId: z.string(),
+      shots: z.array(z.object({
+        t0: z.number(), t1: z.number(), name: z.string().optional(),
+        camera: z.object({ x: z.number().optional(), y: z.number().optional(), zoom: z.number().optional(), rot: z.number().optional(), shake: z.number().optional(), move: z.string().optional() }).optional(),
+        cast: z.array(z.object({ id: z.string(), action: z.string().optional(), x: z.number().optional(), y: z.number().optional() })).optional(),
+        bg: z.string().optional(), fx: z.array(z.string()).optional(), title: z.string().optional()
+      })).min(1)
+    }
+  }, wrap(async ({ projectId, shots }) => {
+    const meta = await getProject(projectId);
+    const spec = JSON.parse(JSON.stringify(meta.spec || {}));
+    spec.op = spec.op || {};
+    spec.op.shotlist = shots.sort((a, b) => a.t0 - b.t0);
+    await saveSpec(projectId, spec, 'plan.op-shotlist');
+    const revision = await nextRevision(projectId, 'plan.op-shotlist');
+    return pack(withNext(projectId, { projectId, revision, shots: shots.length, span: [shots[0].t0, shots[shots.length - 1].t1] }));
   }));
 
   defineTool('spec.timeline', {
