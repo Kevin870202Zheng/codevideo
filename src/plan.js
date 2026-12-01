@@ -10,7 +10,7 @@ import path from 'node:path';
 import { config, log } from './config.js';
 import { getProject, saveSpec, nextRevision, appendDecision, writeProjectFile, readProjectFile, projectFileExists } from './store.js';
 import { makeId, now } from './util.js';
-import { recommendMethods, applyMethod } from './methods.js';
+import { recommendSkills, applySkill } from './skills.js';
 import { benchmarkDials } from './director.js';
 
 function parseDuration(brief = '', fallback = 30) {
@@ -87,7 +87,7 @@ export async function proposePlan(brief = '', options = {}) {
   const benchmark = selectBenchmark(text);
   const dials = benchmarkDials(benchmark) || {};
   const workflowId = selectWorkflow(text, aspect);
-  const recs = await recommendMethods(text, { limit: 8 });
+  const recs = await recommendSkills(text, { limit: 8 });
   let methods = recs.filter(r => r.score > 0).slice(0, 6).map(r => ({
     id: r.id, reason: `brief 匹配分 ${r.score}`, options: {}
   }));
@@ -168,7 +168,7 @@ export async function applyPlan(projectId, planId, approvalToken) {
     throw Object.assign(new Error('Valid plan approval token required. Approve the plan in the workbench first.'), { code: 'PLAN_APPROVAL_REQUIRED' });
   }
   for (const m of plan.methods) {
-    try { await applyMethod(projectId, m.id, m.options || {}); }
+    try { await applySkill(projectId, m.id, m.options || {}); }
     catch (e) { log('plan.apply method failed', m.id, e.message); }
   }
   const applied = { ...plan, status: 'applied', appliedAt: now(), approvalToken };

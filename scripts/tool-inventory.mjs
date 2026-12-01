@@ -28,7 +28,12 @@ for (const row of rows) {
 }
 console.log(`\nstandalone: ${catalog.standalone.join(', ')}`);
 
-if (catalog.registered > 25) {
-  console.error(`\nFAIL: public surface is ${catalog.registered} tools, above the v0.5 cap of 25`);
+if (catalog.registered !== 25) {
+  console.error(`\nFAIL: public surface is ${catalog.registered} tools, expected 25`);
   process.exit(1);
 }
+if (catalog.legacy.length !== 0) {
+  console.error(`\nFAIL: ${catalog.legacy.length} legacy names are still callable: ${catalog.legacy.slice(0, 5).join(', ')}`);
+  process.exit(1);
+}
+console.log('\nTOOL INVENTORY PASSED (25 domains, 0 legacy names)');

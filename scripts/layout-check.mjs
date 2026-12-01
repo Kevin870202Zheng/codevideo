@@ -14,7 +14,7 @@ const FONT = process.env.CV_TEST_FONT || '/tmp/cv-fonts/Inter-Bold.ttf';
 const LICENCE = 'OFL-1.1 (Inter, SIL Open Font License)';
 
 const store = await import('../src/store.js');
-const assets = await import('../src/assets.js');
+const assets = await import('../src/library.js');
 const { compileScene } = await import('../src/compiler.js');
 const { loadProjectFont } = await import('../src/fonts.js');
 const { checkTextLayout } = await import('../src/layout.js');

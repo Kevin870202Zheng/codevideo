@@ -14,7 +14,7 @@ process.env.CODEVIDEO_SKIP_WORKBENCH = '1';
 
 const { config, findFfmpeg } = await import('../src/config.js');
 const store = await import('../src/store.js');
-const assets = await import('../src/assets.js');
+const assets = await import('../src/library.js');
 const { breakdownReference, shotsFromCuts } = await import('../src/video.js');
 
 const results = [];

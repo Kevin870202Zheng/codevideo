@@ -28,17 +28,15 @@ import {
   buildComparison, saveComparisonResult, loadComparisonResult, listComparisons
 } from './director.js';
 import { setPath, getPath, truncate, now, humanBytes, makeId, previewSizeFor as previewSize } from './util.js';
-import { listMethods, readMethod, recommendMethods, applyMethod } from './methods.js';
+import { listSkills, readSkill, recommendSkills, applySkill, createSkillDraft, verifySkill, promoteSkill, deprecateSkill, exportSkillPack, checkSkillPack } from './skills.js';
 import {
   listWorkflows, readWorkflow, createWorkflow, runWorkflow,
   workflowStatus, publishWorkflow, resumeWorkflow, workflowListJobs
 } from './workflow.js';
 import { proposePlan, savePlan, loadPlan, issuePlanApproval, applyPlan } from './plan.js';
-import { listMaterials, readMaterial, recommendMaterials, applyMaterial } from './materials.js';
 import { buildPathtraceScene, pathtraceRuntimeInfo, pathtraceConfig, isPathtrace } from './pathtrace.js';
-import { addAsset, listAssets, readAsset, bindAsset, removeAsset, importAssets } from './assets.js';
+import { addAsset, listAssets, readAsset, bindAsset, removeAsset, importAssets, analyzeAsset, classifyAsset, searchAssets, deriveAsset, curateAsset, instantiateAsset } from './library.js';
 import { exportArchive, importArchive } from './archive.js';
-import { exportMethodPack, checkMethodPack } from './packs.js';
 import { validateSpec, assertValidSpec } from './schema.js';
 import { listVersions, readVersion, restoreVersion, ensureCurrentSnapshot, captureSnapshot } from './versions.js';
 import { verifyRender, readVerify } from './verify.js';
@@ -56,11 +54,11 @@ import { promisify } from 'node:util';
 const exec = promisify(execFile);
 
 const NEXT = {
-  brief: ['material.recommend', 'asset.add', 'plan.propose', 'spec.validate', 'method.recommend', 'reference.extract', 'style.recommend', 'style.read', 'brand.memory'],
-  styled: ['plan.storyboard', 'look.presets', 'method.recommend'],
-  storyboarded: ['material.apply', 'asset.bind', 'plan.apply', 'method.apply', 'scene.build', 'spec.set', 'score.set', 'look.set', 'score.preview'],
+  brief: ['material.recommend', 'library.add', 'plan.propose', 'spec.validate', 'skill.recommend', 'reference.extract', 'style.recommend', 'style.read', 'brand.memory'],
+  styled: ['plan.storyboard', 'look.presets', 'skill.recommend'],
+  storyboarded: ['material.apply', 'library.bind', 'plan.apply', 'skill.apply', 'scene.build', 'spec.set', 'score.set', 'look.set', 'score.preview'],
   built: ['preview.stills', 'scene.validate', 'render.estimate', 'score.preview'],
-  previewed: ['render.estimate', 'spec.set', 'scene.patch', 'look.set', 'score.set', 'method.apply'],
+  previewed: ['render.estimate', 'spec.set', 'scene.patch', 'look.set', 'score.set', 'skill.apply'],
   estimated: ['render.start'],
   rendering: ['render.status'],
   qa: ['qa.report', 'qa.matrix', 'qa.beauty', 'spec.validate', 'budget.estimate', 'workflow.run', 'director.evidence', 'director.review', 'director.verdict', 'director.fixplan', 'director.taste', 'director.compare', 'director.benchmarks', 'preview.stills', 'scene.patch', 'spec.set', 'look.set', 'score.set'],
@@ -145,12 +143,10 @@ function wrap(fn) {
 }
 
 // ---------------------------------------------------------------------------
-// v0.5 domain catalog
+// Domain catalog (v0.13 rebuild)
 //
-// 64 fine-grained handlers stay in the registry; the MCP surface exposes one
-// tool per domain with an `action` argument (23 tools). Legacy dotted names are
-// still callable through an alias bridge installed on the server, so existing
-// agents, docs and workflow definitions keep working.
+// Fine-grained handlers stay in the registry; the MCP surface exposes one tool
+// per domain with an `action` argument (25 domains). No legacy aliases remain.
 // ---------------------------------------------------------------------------
 
 const DOMAIN_INFO = {
@@ -172,14 +168,14 @@ const DOMAIN_INFO = {
   reference: 'Extract palette and fonts from a reference website.',
   samples: 'List the CC0 one-shot sample library.',
   director: 'Evidence, independent director review, verdicts, fix plans, comparisons and benchmark dials.',
-  method: 'List, read, recommend or bind reusable creative methods.',
+  skill: 'Unified first layer: list, read, recommend, apply and grow reusable methodologies.',
   workflow: 'Create, run, poll, resume or publish reusable workflows.',
   material: 'List, read, recommend or bind OpenPBR material recipes.',
   pathtrace: '[experimental] Inspect or configure the MuTracer path-tracing backend.',
-  asset: 'Register, bind or remove agent-supplied assets with licence provenance. glTF/3D use is experimental.'
+  library: 'Unified second layer: register, classify, curate and reuse assets with licence provenance.'
 };
 
-// Tools whose action argument lives inside the legacy handler itself.
+// Tools whose action argument lives inside the standalone handler itself.
 const STANDALONE_TOOLS = new Map([
   ['brand.memory', 'brand'],
   ['director.taste', 'taste']
@@ -196,11 +192,11 @@ const WRITE_TOOLS = new Set([
   'feedback.note',
   'look.set', 'score.set',
   'director.evidence', 'director.verdict', 'director.fixplan', 'director.compare', 'director.compare_save',
-  'method.apply',
+  'skill.apply', 'skill.draft', 'skill.verify', 'skill.promote', 'skill.deprecate',
   'workflow.create', 'workflow.run', 'workflow.resume', 'workflow.publish',
   'material.apply',
   'pathtrace.configure',
-  'asset.add', 'asset.bind', 'asset.remove', 'asset.import', 'project.import',
+  'library.add', 'library.bind', 'library.remove', 'library.import', 'library.derive', 'library.curate', 'library.instantiate', 'project.import',
   'version.restore'
 ]);
 
@@ -394,8 +390,8 @@ function registerDomainTools(srv, registry) {
   }
 
   // Standalone tools keep their own inner action enum (brand, taste).
-  for (const [legacy, name] of STANDALONE_TOOLS) {
-    const entry = registry.get(legacy);
+  for (const [handlerName, name] of STANDALONE_TOOLS) {
+    const entry = registry.get(handlerName);
     if (!entry) continue;
     const actions = entry.def?.inputSchema?.action?._def?.values || [];
     srv.registerTool(name, {
@@ -404,50 +400,17 @@ function registerDomainTools(srv, registry) {
     }, wrap(async (args = {}) => {
       const { action, expectedRevision, requestId, ...rest } = args;
       const parsed = { ...rest, action };
-      const write = isWriteCall(legacy, parsed);
-      const guard = await guardAndReplay(parsed.projectId, legacy, { expectedRevision, requestId }, write);
+      const write = isWriteCall(handlerName, parsed);
+      const guard = await guardAndReplay(parsed.projectId, handlerName, { expectedRevision, requestId }, write);
       if (guard.blocked) return guard.result;
       const result = await entry.handler(parsed);
       if (!write) return result;
       if (result?.isError) return annotateResult(result, { applied: 'unknown', action });
-      if (requestId && parsed.projectId) await rememberRequest(parsed.projectId, requestId, legacy, result);
+      if (requestId && parsed.projectId) await rememberRequest(parsed.projectId, requestId, handlerName, result);
       return annotateResult(result, { applied: true, action });
     }));
   }
   return domains;
-}
-
-// The legacy dotted names stay callable but are not advertised. The bridge
-// rewrites tools/call requests that use an old name onto its domain tool.
-function installLegacyAliasBridge(srv, domains) {
-  const handlers = srv?.server?._requestHandlers;
-  if (!handlers || typeof handlers.get !== 'function' || typeof handlers.set !== 'function') return false;
-  const original = handlers.get('tools/call');
-  if (typeof original !== 'function') return false;
-  handlers.set('tools/call', (request, extra) => {
-    const name = request?.params?.name;
-    if (typeof name !== 'string') return original(request, extra);
-    const domainName = domains.has(name) ? name : null;
-    if (domainName) return original(request, extra);
-    const standalone = STANDALONE_TOOLS.get(name);
-    if (standalone) {
-      return original({ ...request, params: { ...request.params, name: standalone } }, extra);
-    }
-    const dot = name.indexOf('.');
-    if (dot > 0) {
-      const domain = name.slice(0, dot);
-      const action = name.slice(dot + 1);
-      const actions = domains.get(domain);
-      if (actions?.some(a => a.action === action)) {
-        return original({
-          ...request,
-          params: { ...request.params, name: domain, arguments: { ...(request.params.arguments || {}), action } }
-        }, extra);
-      }
-    }
-    return original(request, extra);
-  });
-  return true;
 }
 
 function withNext(id, extra = {}) {
@@ -518,8 +481,7 @@ async function makeStoryboard(id, brief, variants = 3) {
 
 export async function registerTools(server) {
   const srv = server instanceof McpServer ? server : new McpServer({ name: 'codevideo', version: '0.1.0' });
-  // v0.5: handlers are collected first, then exposed as domain tools (project, scene, render ...).
-  // Each action is still reachable by its legacy dotted name through the alias bridge.
+  // Handlers are collected first, then exposed as 25 domain tools with an action enum.
   const registry = new Map();
   const defineTool = (name, def, handler) => {
     registry.set(name, { name, def, handler });
@@ -879,7 +841,7 @@ export async function registerTools(server) {
   }));
 
   defineTool('deliver.manifest', {
-    description: 'Licensing/provenance manifest for a revision: styles, licenses, upstream, fonts, generation method.',
+    description: 'Licensing/provenance manifest for a revision: styles, licenses, upstream, fonts, generation skill.',
     inputSchema: { projectId: z.string(), revision: z.string().optional() }
   }, wrap(async ({ projectId, revision }) => pack(await buildManifest(projectId, revision, []))));
 
@@ -1250,7 +1212,7 @@ export async function registerTools(server) {
   }));
 
   defineTool('director.fixplan', {
-    description: 'Turn a verdict into at most three scope-bound fix cards with must-not-change rules, shortcuts to avoid and a validation method.',
+    description: 'Turn a verdict into at most three scope-bound fix cards with must-not-change rules, shortcuts to avoid and a validation skill.',
     inputSchema: {
       projectId: z.string(), revision: z.string().optional(),
       maxChanges: z.number().min(1).max(5).default(3),
@@ -1319,34 +1281,63 @@ export async function registerTools(server) {
     return pack(withNext(projectId, saved));
   }));
 
-  defineTool('method.list', {
-    description: 'List reusable creative methods (intent, inputs, checks, budget, provenance). Optionally filter by category or keyword.',
-    inputSchema: { category: z.string().optional(), keyword: z.string().optional() }
-  }, wrap(async ({ category, keyword }) => pack({
-    ok: true, category: category || null, keyword: keyword || '',
-    methods: await listMethods({ category: category || null, keyword: keyword || '' })
+  defineTool('skill.list', {
+    description: 'List skills in the unified first layer. Filter by kind, status or keyword.',
+    inputSchema: {
+      kind: z.enum(['method', 'workflow', 'style', 'template', 'audio', 'material', 'asset-production']).optional(),
+      status: z.enum(['draft', 'verified', 'promoted', 'deprecated']).optional(),
+      keyword: z.string().optional(), limit: z.number().min(1).max(200).optional()
+    }
+  }, wrap(async ({ kind, status, keyword, limit }) => pack({
+    ok: true, kind: kind || null, status: status || null, keyword: keyword || '',
+    skills: await listSkills({ kind: kind || '', status: status || '', keyword: keyword || '', limit: limit || 100 })
   })));
 
-  defineTool('method.read', {
-    description: 'Read one full method definition: steps, outputs, measurable checks, budget and provenance.',
+  defineTool('skill.read', {
+    description: 'Read one full skill record: kind, inputs, steps, checks, evidence and revision.',
     inputSchema: { id: z.string() }
-  }, wrap(async ({ id }) => pack({ ok: true, method: await readMethod(id) })));
+  }, wrap(async ({ id }) => pack({ ok: true, skill: await readSkill(id) })));
 
-  defineTool('method.recommend', {
-    description: 'Recommend methods for a brief. Deterministic keyword/tag scoring; no model call.',
-    inputSchema: { brief: z.string(), category: z.string().optional(), limit: z.number().min(1).max(20).default(5) }
-  }, wrap(async ({ brief, category, limit = 5 }) => pack({
-    ok: true, brief, category: category || null,
-    recommendations: await recommendMethods(brief, { category: category || null, limit })
+  defineTool('skill.recommend', {
+    description: 'Recommend promoted skills for a brief, ranked by tag match and real usage evidence. No model call.',
+    inputSchema: { brief: z.string(), kind: z.string().optional(), limit: z.number().min(1).max(20).default(5) }
+  }, wrap(async ({ brief, kind, limit = 5 }) => pack({
+    ok: true, brief, kind: kind || null,
+    recommendations: await recommendSkills(brief, { kind: kind || '', limit })
   })));
 
-  defineTool('method.apply', {
-    description: 'Bind a reusable creative method to a project spec. Creates a revision and returns the next tools to call.',
-    inputSchema: { projectId: z.string(), methodId: z.string(), options: z.any().optional() }
-  }, wrap(async ({ projectId, methodId, options = {} }) => {
-    const r = await applyMethod(projectId, methodId, options);
-    return pack(withNext(projectId, r));
-  }));
+  defineTool('skill.apply', {
+    description: 'Apply a promoted skill to a project spec. Creates a revision and returns the next tools to call.',
+    inputSchema: { projectId: z.string(), skillId: z.string(), options: z.any().optional() }
+  }, wrap(async ({ projectId, skillId, options = {} }) => pack(withNext(projectId, await applySkill(projectId, skillId, options)))));
+
+  defineTool('skill.draft', {
+    description: 'Create a draft skill from a successful business flow. Requires steps, checks and provenance; stays draft until verified and promoted.',
+    inputSchema: {
+      name: z.string(), kind: z.enum(['method', 'workflow', 'style', 'template', 'audio', 'material', 'asset-production']),
+      intent: z.string(), category: z.string().optional(),
+      tags: z.array(z.string()).optional(), inputs: z.record(z.any()).optional(),
+      steps: z.array(z.any()).min(1), outputs: z.record(z.any()).optional(),
+      checks: z.array(z.string()).min(1), budget: z.record(z.any()).optional(),
+      provenance: z.string(), license: z.string().optional(),
+      fromProjectId: z.string().optional(), fromRevision: z.string().optional()
+    }
+  }, wrap(async (a) => pack(await createSkillDraft(a))));
+
+  defineTool('skill.verify', {
+    description: 'Replay a draft skill in a throwaway project, then run lint and QA. Passes the skill to verified only when all checks hold.',
+    inputSchema: { id: z.string() }
+  }, wrap(async ({ id }) => pack(await verifySkill(id))));
+
+  defineTool('skill.promote', {
+    description: 'Promote a verified skill after one successful business use. Enforces licence, provenance and duplicate-intent checks.',
+    inputSchema: { id: z.string() }
+  }, wrap(async ({ id }) => pack(await promoteSkill({ id }))));
+
+  defineTool('skill.deprecate', {
+    description: 'Deprecate a skill. The record and its evidence remain readable; it is no longer recommended.',
+    inputSchema: { id: z.string(), reason: z.string().optional() }
+  }, wrap(async ({ id, reason }) => pack(await deprecateSkill({ id, reason: reason || '' }))));
 
   defineTool('workflow.list', {
     description: 'List built-in and published reusable workflows, plus recent workflow jobs.',
@@ -1431,31 +1422,28 @@ export async function registerTools(server) {
   }));
 
   defineTool('material.list', {
-    description: 'List procedural OpenPBR material recipes: skin, cloth and wet asphalt.',
+    description: 'List material-recipe skills (kind=material) from the unified skill library.',
     inputSchema: { category: z.string().optional(), keyword: z.string().optional() }
   }, wrap(async ({ category, keyword }) => pack({
-    ok: true, materials: await listMaterials({ category: category || '', keyword: keyword || '' })
+    ok: true, materials: await listSkills({ kind: 'material', category: category || '', keyword: keyword || '' })
   })));
 
   defineTool('material.read', {
-    description: 'Read a full material recipe: OpenPBR parameters, steps, GLSL reference and checks.',
+    description: 'Read one material-recipe skill: parameters, steps, checks and provenance.',
     inputSchema: { id: z.string() }
-  }, wrap(async ({ id }) => pack({ ok: true, material: await readMaterial(id) })));
+  }, wrap(async ({ id }) => pack({ ok: true, material: await readSkill(id) })));
 
   defineTool('material.recommend', {
-    description: 'Recommend material recipes for a visual brief. Deterministic keyword scoring; no model call.',
+    description: 'Recommend material recipes for a brief from the unified skill library.',
     inputSchema: { brief: z.string(), limit: z.number().min(1).max(10).default(3) }
   }, wrap(async ({ brief, limit = 3 }) => pack({
-    ok: true, brief, recommendations: await recommendMaterials(brief, limit)
+    ok: true, brief, recommendations: (await recommendSkills(brief, { kind: 'material', limit })).map(r => ({ id: r.id, name: r.name, score: r.score }))
   })));
 
   defineTool('material.apply', {
-    description: 'Bind a procedural material recipe into spec.materials. Does not call a model.',
+    description: 'Apply a material-recipe skill into spec.materials. Creates a revision.',
     inputSchema: { projectId: z.string(), materialId: z.string(), options: z.any().optional() }
-  }, wrap(async ({ projectId, materialId, options = {} }) => {
-    const r = await applyMaterial(projectId, materialId, options);
-    return pack(withNext(projectId, r));
-  }));
+  }, wrap(async ({ projectId, materialId, options = {} }) => pack(withNext(projectId, await applySkill(projectId, materialId, options)))));
 
   defineTool('pathtrace.info', {
     description: 'Inspect the bundled MuTracer runtime. Reports version and runtime files; no model call.',
@@ -1501,7 +1489,7 @@ export async function registerTools(server) {
     }));
   }));
 
-  defineTool('asset.add', {
+  defineTool('library.add', {
     description: 'Register an agent-supplied reference/production asset (image, HDRI, texture, model, audio, document) with source/license/author provenance. Accepts base64 bytes or an http(s) URL. No model is called.',
     inputSchema: {
       projectId: z.string().optional(),
@@ -1515,28 +1503,41 @@ export async function registerTools(server) {
       dataBase64: z.string().optional(),
       url: z.string().optional(),
       filePath: z.string().optional().describe('Local file path on the agent machine; bytes are copied into the workspace.'),
-      scope: z.enum(['project', 'workspace']).optional()
+      scope: z.enum(['project', 'workspace']).optional(),
+      purpose: z.array(z.string()).optional().describe('library taxonomy: hook, transition, ambience, b-roll, bgm, foley...'),
+      traits: z.record(z.any()).optional().describe('library taxonomy: durationSec, bpm, mood, palette...'),
+      code: z.object({
+        format: z.string().optional(), entry: z.string(),
+        params: z.record(z.any()).optional(), guards: z.array(z.string()).optional()
+      }).optional().describe('reusable scene fragment for library.instantiate'),
+      skillId: z.string().optional().describe('skill that produced this asset'),
+      fromRevision: z.string().optional()
     }
-  }, wrap(async ({ projectId, kind, name, filename, source, license, author, notes, dataBase64, url, filePath, scope }) => {
+  }, wrap(async ({ projectId, kind, name, filename, source, license, author, notes, dataBase64, url, filePath, scope, purpose, traits, code, skillId, fromRevision }) => {
     const r = await addAsset({
-      projectId, kind, name, filename, source, license, author, notes, dataBase64, url, filePath, scope
+      projectId, kind, name, filename, source, license, author, notes, dataBase64, url, filePath, scope,
+      purpose, traits, skillId, fromRevision,
+      code: code ? { format: code.format || 'scene-fragment-v1', entry: code.entry, params: code.params || {}, guards: code.guards || [] } : null
     });
     return projectId ? pack(withNext(projectId, r)) : pack(r);
   }));
 
-  defineTool('asset.list', {
+  defineTool('library.list', {
     description: 'List registered assets with license tier and binding state. Optionally filter by project and kind.',
-    inputSchema: { projectId: z.string().optional(), kind: z.string().optional() }
-  }, wrap(async ({ projectId, kind }) => pack({
-    ok: true, assets: await listAssets({ projectId: projectId || '', kind: kind || '' })
+    inputSchema: {
+      projectId: z.string().optional(), kind: z.string().optional(), media: z.string().optional(),
+      purpose: z.string().optional(), quality: z.enum(['draft', 'verified', 'curated']).optional()
+    }
+  }, wrap(async ({ projectId, kind, media, purpose, quality }) => pack({
+    ok: true, assets: await listAssets({ projectId: projectId || '', kind: kind || '', media: media || '', purpose: purpose || '', quality: quality || '' })
   })));
 
-  defineTool('asset.read', {
+  defineTool('library.read', {
     description: 'Read one asset record: provenance, SHA-256, licence tier and binding.',
     inputSchema: { id: z.string() }
   }, wrap(async ({ id }) => pack({ ok: true, asset: await readAsset(id) })));
 
-  defineTool('asset.bind', {
+  defineTool('library.bind', {
     description: 'Bind an asset to a project slot (environment = HDRI; character/reference = provenance). Restricted licences need rightsConfirmed:true.',
     inputSchema: {
       projectId: z.string(), assetId: z.string(),
@@ -1574,7 +1575,7 @@ export async function registerTools(server) {
     return pack(withNext(projectId, r));
   }));
 
-  defineTool('asset.remove', {
+  defineTool('library.remove', {
     description: 'Remove an unbound asset file and library record.',
     inputSchema: { id: z.string() }
   }, wrap(async ({ id }) => pack(await removeAsset(id))));
@@ -1597,7 +1598,7 @@ export async function registerTools(server) {
     }
   }, wrap(async ({ projectId, srt, cues, align, style, clear, note }) => pack(withNext(projectId, await setCaptions(projectId, { srt: srt || null, cues: cues || null, align: align || null, style: style || null, clear: !!clear, note: note || '' })))));
 
-  defineTool('asset.analyze', {
+  defineTool('library.breakdown', {
     description: 'Reference breakdown of a video asset: hard-cut detection (colour, not luma), proposed shot timing and sample frames. Read-only: writes analysis/<assetId>/ in the project and does not change spec.json.',
     inputSchema: {
       assetId: z.string(), projectId: z.string(),
@@ -1606,12 +1607,12 @@ export async function registerTools(server) {
     }
   }, wrap(async ({ assetId, projectId, threshold, targetDuration }) => {
     const asset = await readAsset(assetId);
-    if (asset.kind !== 'video') throw Object.assign(new Error('asset.analyze needs a video asset'), { code: 'BAD_KIND' });
+    if (asset.kind !== 'video') throw Object.assign(new Error('library.breakdown needs a video asset'), { code: 'BAD_KIND' });
     const r = await breakdownReference(projectId, asset, { threshold: threshold ?? 0.2, targetDuration: targetDuration ?? null });
     return pack(withNext(projectId, { ok: true, ...r }));
   }));
 
-  defineTool('asset.import', {
+  defineTool('library.import', {
     description: 'Batch-register assets. Each item is independent: returns per-item ok/code, duplicates by SHA-256 are reused, one bad item does not stop the batch (max 50).',
     inputSchema: {
       items: z.array(z.object({
@@ -1634,24 +1635,73 @@ export async function registerTools(server) {
     inputSchema: { zipPath: z.string().optional(), dataBase64: z.string().optional() }
   }, wrap(async (a) => pack(await importArchive(a))));
 
-  defineTool('method.pack_export', {
-    description: 'Export a method pack ZIP (methods + material recipes + optional example spec + NOTICE) with pack.json listing SHA-256 per file. Makes no render-quality claim.',
+  defineTool('library.analyze', {
+    description: 'Inspect one asset: file presence, media probe, licence tier, bindability, code-contract check and quality level.',
+    inputSchema: { id: z.string() }
+  }, wrap(async ({ id }) => pack({ ok: true, analysis: await analyzeAsset(id) })));
+
+  defineTool('library.classify', {
+    description: 'Suggest library taxonomy for a file or source without writing anything.',
     inputSchema: {
-      name: z.string(), methodIds: z.array(z.string()).optional(), materialIds: z.array(z.string()).optional(),
-      projectId: z.string().optional()
+      filename: z.string().optional(), name: z.string().optional(), kind: z.string().optional(),
+      source: z.string().optional(), skillId: z.string().optional(), license: z.string().optional(),
+      durationSec: z.number().optional(), bpm: z.number().optional(), mood: z.array(z.string()).optional()
     }
-  }, wrap(async (a) => pack(await exportMethodPack(a))));
+  }, wrap(async (a) => pack({ ok: true, taxonomy: await classifyAsset(a) })));
 
-  defineTool('method.pack_check', {
-    description: 'Validate a method pack against pack.json: reports missing, extra and modified files. Does not interpret content.',
+  defineTool('library.search', {
+    description: 'Search the asset library across media type, purpose and quality, ranked by tags, quality and real reuse count.',
+    inputSchema: {
+      query: z.string().optional(), media: z.string().optional(), purpose: z.string().optional(),
+      quality: z.enum(['draft', 'verified', 'curated']).optional(), limit: z.number().min(1).max(50).optional()
+    }
+  }, wrap(async ({ query, media, purpose, quality, limit }) => pack({
+    ok: true, results: await searchAssets({ query: query || '', media: media || '', purpose: purpose || '', quality: quality || '', limit: limit || 10 })
+  })));
+
+  defineTool('library.derive', {
+    description: 'Turn artifacts of a project revision into workspace-level reusable assets with sha256, licence and source project.',
+    inputSchema: {
+      projectId: z.string(), revision: z.string().optional(),
+      paths: z.array(z.string()).min(1), skillId: z.string().optional(),
+      taxonomy: z.record(z.any()).optional(),
+      code: z.object({ format: z.string().optional(), entry: z.string(), params: z.record(z.any()).optional() }).optional()
+    }
+  }, wrap(async ({ projectId, revision, paths, skillId, taxonomy, code }) => pack(
+    withNext(projectId, await deriveAsset({ projectId, revision: revision || null, paths, skillId: skillId || null, taxonomy: taxonomy || null, code: code || null }))
+  )));
+
+  defineTool('library.curate', {
+    description: 'Promote an asset draft to verified or curated. Checks file, licence and code contract independently of quality.',
+    inputSchema: {
+      id: z.string(), taxonomy: z.record(z.any()).optional(),
+      quality: z.enum(['verified', 'curated']).optional(), humanReviewed: z.boolean().optional()
+    }
+  }, wrap(async ({ id, taxonomy, quality, humanReviewed }) => pack(
+    await curateAsset({ id, taxonomy: taxonomy || null, quality: quality || null, humanReviewed: !!humanReviewed })
+  )));
+
+  defineTool('library.instantiate', {
+    description: 'Inject a code-bearing asset into a project scene with its params, creating a revision. Frames stay deterministic.',
+    inputSchema: {
+      assetId: z.string(), projectId: z.string(), args: z.record(z.any()).optional()
+    }
+  }, wrap(async ({ assetId, projectId, args }) => pack(
+    withNext(projectId, await instantiateAsset({ assetId, projectId, args: args || {} }))
+  )));
+
+  defineTool('skill.pack_export', {
+    description: 'Export a skill pack ZIP (skills + optional example spec + NOTICE) with pack.json listing SHA-256 per file. Makes no render-quality claim.',
+    inputSchema: { name: z.string(), skillIds: z.array(z.string()).min(1), projectId: z.string().optional() }
+  }, wrap(async (a) => pack(await exportSkillPack(a))));
+
+  defineTool('skill.pack_check', {
+    description: 'Validate a skill pack against pack.json: reports missing, extra and modified files. Does not interpret content.',
     inputSchema: { zipPath: z.string().optional(), dataBase64: z.string().optional() }
-  }, wrap(async (a) => pack(await checkMethodPack(a))));
+  }, wrap(async (a) => pack(await checkSkillPack(a))));
 
-  // ---- Public tool surface (v0.5: domain tools + legacy alias bridge) ----
+  // ---- Public tool surface: 25 domain tools, no legacy aliases ----
   const domains = registerDomainTools(srv, registry);
-  if (!installLegacyAliasBridge(srv, domains)) {
-    log('WARN legacy alias bridge unavailable; old dotted tool names are no longer callable');
-  }
   toolCatalogCache = {
     domains: [...domains].map(([domain, actions]) => ({
       tool: domain,
@@ -1659,7 +1709,7 @@ export async function registerTools(server) {
       writeActions: actions.filter(a => isWriteCall(a.name, { action: a.action, edits: [], order: [] })).map(a => a.action)
     })),
     standalone: [...STANDALONE_TOOLS.values()],
-    legacy: [...registry.keys()],
+    legacy: [],
     registered: domains.size + STANDALONE_TOOLS.size
   };
 
@@ -1677,6 +1727,34 @@ export async function registerTools(server) {
     const st = await styleRead(String(vars.styleId));
     return { contents: [{ uri: uri.href, mimeType: 'text/markdown', text: st.promptTemplate + '\n\n---\nlicense: ' + st.license + '\nupstream: ' + st.upstream }] };
   });
+
+  srv.registerResource('skill-index', 'video://skills', {
+    title: 'First layer: promoted skills across all seven kinds', mimeType: 'application/json'
+  }, async () => ({ contents: [{
+    uri: 'video://skills', mimeType: 'application/json',
+    text: JSON.stringify({ skills: await listSkills({ limit: 200 }) }, null, 2)
+  }] }));
+
+  srv.registerResource('skill-detail', new ResourceTemplate('video://skills/{skillId}', { list: undefined }), {
+    title: 'One full skill record with evidence', mimeType: 'application/json'
+  }, async (uri, vars) => ({ contents: [{
+    uri: uri.href, mimeType: 'application/json',
+    text: JSON.stringify(await readSkill(String(vars.skillId)), null, 2)
+  }] }));
+
+  srv.registerResource('library-index', 'video://library', {
+    title: 'Second layer: reusable asset library with taxonomy', mimeType: 'application/json'
+  }, async () => ({ contents: [{
+    uri: 'video://library', mimeType: 'application/json',
+    text: JSON.stringify({ assets: await listAssets({}) }, null, 2)
+  }] }));
+
+  srv.registerResource('library-detail', new ResourceTemplate('video://library/{assetId}', { list: undefined }), {
+    title: 'One asset record with taxonomy, provenance, code and usage', mimeType: 'application/json'
+  }, async (uri, vars) => ({ contents: [{
+    uri: uri.href, mimeType: 'application/json',
+    text: JSON.stringify(await readAsset(String(vars.assetId)), null, 2)
+  }] }));
 
   srv.registerResource('director-rubric', 'video://director/rubric', {
     title: 'Director critic rubric (vendored MIT)', mimeType: 'text/markdown'
@@ -1722,6 +1800,32 @@ export async function registerTools(server) {
   });
 
   // ---- Prompts ----
+  srv.registerPrompt('skill-author', {
+    description: 'Turn a flow that worked in a real project into a draft skill, verify it by replay, then promote it',
+    argsSchema: { projectId: z.string(), kind: z.string() }
+  }, async ({ projectId, kind }) => ({
+    messages: [{ role: 'user', content: { type: 'text', text: [
+      `Project ${projectId} just succeeded. Decide whether a reusable methodology emerged. If so, propose it as a skill of kind ${kind}.`,
+      'A skill needs name, intent, inputs, steps, outputs, checks (measurable), provenance naming this project and its revision, and a licence.',
+      'Call skill.draft first. It stays draft. Then call skill.verify: it replays executable steps in a throwaway project and runs lint and QA.',
+      'After one successful real use, call skill.promote. If validation fails or you change your mind, call skill.deprecate with the reason.',
+      'Read video://skills to see what already exists; do not promote a duplicate intent.'
+    ].join('\n') } }]
+  }));
+
+  srv.registerPrompt('library-curate', {
+    description: 'Turn project artifacts into reusable library assets, classify them and raise quality through real reuse',
+    argsSchema: { projectId: z.string() }
+  }, async ({ projectId }) => ({
+    messages: [{ role: 'user', content: { type: 'text', text: [
+      `Project ${projectId} produced useful artifacts. Use library.derive with the project id, its revision and the artifact paths to register them into the second layer.`,
+      'Tag each asset with media type, purpose, quality and traits. Use library.classify to get a suggestion first.',
+      'Call library.analyze to check file, media probe, licence tier and any code fragment. Licence is independent of quality: without a usable licence an asset can never be bound.',
+      'Call library.curate to move draft to verified; curated needs two successful reuses or a human review in the workbench.',
+      'For a code-bearing asset, use library.instantiate in the next project and verify.reproduce to confirm deterministic frames. Read video://library before you start.'
+    ].join('\n') } }]
+  }));
+
   srv.registerPrompt('brief-to-spec', {
     description: 'Turn a user brief into a structured plan for this MCP toolchain',
     argsSchema: { brief: z.string() }
@@ -1783,8 +1887,8 @@ async function buildManifest(projectId, revision, artifacts) {
     facts: meta.spec.facts || [],
     methods: meta.spec.methods || [],
     materials: meta.spec.materials || [],
-    materialLibrary: { source: '_materialLibrary.json', model: 'OpenPBR 1.1 / MaterialX subset', note: 'Procedural recipes; no image textures.' },
-    methodLibrary: { source: '_methodLibrary.json', note: 'Reusable methods are data; see each method provenance.' },
+    skillLibrary: { source: '_skillLibrary.json', note: 'Unified first layer; every skill records kind, checks, provenance and evidence.' },
+    assetLibrary: { source: '_assetLibrary.json', note: 'Unified second layer; every asset records taxonomy, licence, code and usage.' },
     plan: meta.spec.plan || null,
     workflows: (await workflowListJobs()).filter(j => j.projectId === projectId).map(j => ({ jobId: j.jobId, workflowId: j.workflowId, status: j.status })),
     qaMatrix: await (async () => {

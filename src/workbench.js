@@ -6,11 +6,11 @@ import { config, log } from './config.js';
 import { getProject, listProjects, saveSpec, issueApproval, projectDir, formatArtifacts, artifactPath, readQa } from './store.js';
 import { styleList, styleStats } from './styles.js';
 import { loadVerdict, loadFixPlan, resolveTaste, listComparisons } from './director.js';
-import { listMethods, applyMethod } from './methods.js';
+import { listSkills, deprecateSkill } from './skills.js';
 import { listWorkflows, runWorkflow, workflowStatus, resumeWorkflow } from './workflow.js';
 import { proposePlan, savePlan, loadPlan, issuePlanApproval } from './plan.js';
-import { listMaterials, applyMaterial } from './materials.js';
-import { listAssets } from './assets.js';
+
+import { listAssets, flagAsset } from './library.js';
 import { estimateBudget } from './budget.js';
 import { fileExists, safeJoin, previewSizeFor } from './util.js';
 import { readTimeline, editTimeline } from './timeline.js';
@@ -173,11 +173,38 @@ export async function startWorkbench() {
       if (p === '/api/styles/stats') return json(res, await styleStats());
 
       if (p === '/api/methods' && req.method === 'GET') {
-        return json(res, { methods: await listMethods() });
+        return json(res, { methods: await listSkills({ kind: 'method' }) });
       }
 
       if (p === '/api/materials' && req.method === 'GET') {
-        return json(res, { materials: await listMaterials() });
+        return json(res, { materials: await listSkills({ kind: 'material' }) });
+      }
+
+      if (p === '/api/skills' && req.method === 'GET') {
+        return json(res, { skills: await listSkills({
+          kind: u.searchParams.get('kind') || '',
+          status: u.searchParams.get('status') || '',
+          keyword: u.searchParams.get('keyword') || ''
+        }) });
+      }
+
+      if (p === '/api/library' && req.method === 'GET') {
+        return json(res, { assets: await listAssets({
+          media: u.searchParams.get('media') || '',
+          purpose: u.searchParams.get('purpose') || '',
+          quality: u.searchParams.get('quality') || ''
+        }) });
+      }
+
+      const flagSkill = p.match(/^\/api\/skills\/([^/]+)\/deprecate$/);
+      if (flagSkill && req.method === 'POST') {
+        const body = await readBody(req);
+        return json(res, { ok: true, ...(await deprecateSkill({ id: flagSkill[1], reason: body.reason || 'marked by reviewer' })) });
+      }
+      const flagAssetMatch = p.match(/^\/api\/library\/([^/]+)\/flag$/);
+      if (flagAssetMatch && req.method === 'POST') {
+        const body = await readBody(req);
+        return json(res, { ok: true, ...(await flagAsset({ id: flagAssetMatch[1], reason: body.reason || 'marked by reviewer' })) });
       }
 
       if (p === '/api/assets' && req.method === 'GET') {

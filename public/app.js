@@ -4,7 +4,7 @@ let current = null, tab = 'overview', homeMode = 'projects', homeFilter = '全�
 let lastDetail = null, tlSelected = null, tlFrameSeq = 0, tlRevision = null, tlFocusT = null, tlLastT = null;
 const CAMERA_OPTIONS = [['static', '静止'], ['slow-push', '缓慢推进'], ['pull-back', '缓慢拉远'], ['pan-left', '左移'], ['pan-right', '右移']];
 const TRANSITION_OPTIONS = [['polygon', '多边形擦除（默认）'], ['dip', '淡入背景色'], ['wipe-left', '左向擦除'], ['wipe-right', '右向擦除'], ['cut', '硬切（无转场）']];
-let projectsCache = [], methodsCache = [], workflowsCache = [], materialsCache = [], assetsCache = [];
+let projectsCache = [], methodsCache = [], workflowsCache = [], materialsCache = [], assetsCache = [], skillsCache = [], libraryCache = [];
 
 async function api(p, opts) {
   const r = await fetch(p, opts);
@@ -87,6 +87,16 @@ async function loadAssets() {
   assetsCache = r.assets || [];
 }
 
+async function loadSkills() {
+  const r = await api('/api/skills');
+  skillsCache = r.skills || [];
+}
+
+async function loadLibrary() {
+  const r = await api('/api/library');
+  libraryCache = r.assets || [];
+}
+
 async function loadDetail() {
   if (!current) return null;
   return api(`/api/projects/${current}/detail`);
@@ -134,7 +144,7 @@ function renderMaterials() {
       <div class="meta"><div class="ttl">${esc(m.name)} <span class="pill">${esc(m.category)}</span></div>
         <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(m.intent)}</div>
         <div style="font-size:11px;color:var(--dim);margin-top:8px">检查：${esc((m.checks || []).join('；'))}</div>
-        <div class="line"><span>${esc(m.id)} · ${esc(m.model)}</span><button class="apply-material" data-id="${m.id}" style="margin-left:auto;padding:5px 10px;font-size:11px">应用</button></div>
+        <div class="line"><span>${esc(m.id)} · ${esc(m.model)}</span></div>
       </div></div>`).join('')}</div>`;
 }
 
@@ -171,8 +181,36 @@ function renderMethods() {
       <div class="meta"><div class="ttl">${esc(m.name)} <span class="pill">${esc(m.category)}</span></div>
         <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(m.intent)}</div>
         <div style="font-size:11px;color:var(--dim);margin-top:8px">检查：${esc((m.checks || []).join('；'))}</div>
-        <div class="line"><span>${esc(m.id)}</span><button class="ghost apply-method" data-id="${m.id}" style="margin-left:auto;padding:5px 10px;font-size:11px">应用</button></div>
+        <div class="line"><span>${esc(m.id)} · ${esc(m.status || '')}</span></div>
       </div></div>`).join('')}</div>`;
+}
+
+function renderSkills() {
+  if (!skillsCache.length) return '<div class="empty" style="margin-top:30px">正在加载技能库…</div>';
+  const kinds = [...new Set(skillsCache.map(s => s.kind))];
+  return `<div class="gallery-head"><div><h1 style="font-size:18px">技能库（第一层）</h1><div class="sub">七类方法论共用一套记录 · 草稿 → 验证 → 正式 · 由智能体在业务中沉淀，这里只读</div></div>
+    <div class="cats">${kinds.map(k => `<span class="pill">${esc(k)}</span>`).join('')}</div></div>
+    <div class="cards">${skillsCache.map(s => `<div class="pcard">
+      <div class="meta"><div class="ttl">${esc(s.name)} <span class="pill">${esc(s.kind)}</span> <span class="pill ${s.status === 'promoted' ? 'ok' : ''}">${esc(s.status)}</span></div>
+        <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(s.intent)}</div>
+        <div style="font-size:11px;color:var(--dim);margin-top:8px">检查：${esc((s.checks || []).join('；'))}</div>
+        <div class="line"><span>${esc(s.id)} · ${s.uses || 0} 次使用 · ${esc(s.revision)}</span>
+          ${s.status !== 'deprecated' ? `<button class="ghost flag-skill" data-id="${esc(s.id)}" style="margin-left:auto;padding:5px 10px;font-size:11px">标记下架</button>` : ''}</div>
+      </div></div>`).join('')}</div>`;
+}
+
+function renderLibrary() {
+  if (!libraryCache.length) return '<div class="empty" style="margin-top:30px">素材库为空。让智能体用 library.derive 把项目产物沉淀进来。</div>';
+  return `<div class="gallery-head"><div><h1 style="font-size:18px">素材库（第二层）</h1><div class="sub">按媒体类型 / 用途 / 质量级分类 · 含可复用代码 · 由智能体沉淀，这里只读</div></div></div>
+    <div class="cards">${libraryCache.map(a => {
+      const tx = a.taxonomy || {};
+      return `<div class="pcard"><div class="meta"><div class="ttl">${esc(a.name)} <span class="pill">${esc(tx.media || a.kind)}</span> <span class="pill">${esc(tx.quality || 'draft')}</span></div>
+        <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(a.license)} · ${esc(a.author)} · ${(tx.purpose || []).map(p => esc(p)).join(' / ') || '未分类'}</div>
+        <div style="font-size:11px;color:var(--dim);margin-top:8px">${esc(a.source)} · ${esc(a.sha256.slice(0, 12))}${a.code ? ' · 含代码片段' : ''}</div>
+        <div class="line"><span>${esc(a.id)} · ${a.usage?.count || 0} 次复用 · ${esc(a.revision)}</span>
+          <button class="ghost flag-asset" data-id="${esc(a.id)}" style="margin-left:auto;padding:5px 10px;font-size:11px">标记下架</button></div>
+      </div></div>`;
+    }).join('')}</div>`;
 }
 
 function renderHome() {
@@ -182,8 +220,10 @@ function renderHome() {
       <div class="sub">用代码渲染确定性视频 · MCP 驱动 · 本地出片 · 人工批准交付</div>
       <div class="segment">
         <button data-mode="projects" class="${homeMode === 'projects' ? 'active' : ''}">项目</button>
+        <button data-mode="skills" class="${homeMode === 'skills' ? 'active' : ''}">技能库</button>
         <button data-mode="methods" class="${homeMode === 'methods' ? 'active' : ''}">方法</button>
         <button data-mode="materials" class="${homeMode === 'materials' ? 'active' : ''}">材质</button>
+        <button data-mode="library" class="${homeMode === 'library' ? 'active' : ''}">素材库</button>
         <button data-mode="assets" class="${homeMode === 'assets' ? 'active' : ''}">素材</button>
         <button data-mode="workflows" class="${homeMode === 'workflows' ? 'active' : ''}">工作流</button>
         <button data-mode="tools" class="${homeMode === 'tools' ? 'active' : ''}">工具</button>
@@ -206,7 +246,7 @@ function renderHome() {
     ${homeMode === 'tools' ? `
       <div class="gallery-head"><div><h1 style="font-size:18px">MCP 工具箱</h1><div class="sub">点卡片复制一段可直接交给智能体的提示词</div></div></div>
       <div class="toolgrid">${TOOLS.map(t => `<div class="tool" data-p="${esc(t.p)}"><div class="ti">✦</div><div class="tn">${esc(t.n)}</div><div class="td">${esc(t.d)}</div></div>`).join('')}</div>
-    ` : homeMode === 'methods' ? renderMethods() : homeMode === 'materials' ? renderMaterials() : homeMode === 'assets' ? renderAssets() : homeMode === 'workflows' ? renderWorkflows() : `
+    ` : homeMode === 'skills' ? renderSkills() : homeMode === 'library' ? renderLibrary() : homeMode === 'methods' ? renderMethods() : homeMode === 'materials' ? renderMaterials() : homeMode === 'assets' ? renderAssets() : homeMode === 'workflows' ? renderWorkflows() : `
       <div class="gallery-head">
         <div class="cats">${['全部', '品牌片', '产品讲解', '实验短片', '竖版'].map(f => `<button data-f="${f}" class="${homeFilter === f ? 'active' : ''}">${f}</button>`).join('')}</div>
         <input class="search" id="homeSearch" placeholder="搜索项目" value="${esc(homeQuery)}">
@@ -217,37 +257,13 @@ function renderHome() {
 
   main.querySelectorAll('.segment button').forEach(b => b.onclick = () => {
     homeMode = b.dataset.mode;
-    if (homeMode !== 'methods' && homeMode !== 'materials' && homeMode !== 'assets' && homeMode !== 'workflows') current = null;
+    if (!['methods', 'materials', 'assets', 'workflows', 'skills', 'library'].includes(homeMode)) current = null;
     renderHome();
   });
   main.querySelectorAll('.cats button').forEach(b => b.onclick = () => { homeFilter = b.dataset.f; renderHome(); });
   main.querySelectorAll('[data-mcat]').forEach(b => b.onclick = () => {
     const cat = b.dataset.mcat;
     main.querySelectorAll('.pcard[data-method]').forEach(c => { c.style.display = !cat || c.dataset.cat === cat ? '' : 'none'; });
-  });
-  main.querySelectorAll('.apply-method').forEach(b => b.onclick = async (e) => {
-    e.stopPropagation();
-    if (!current) { toast('先在侧栏选择项目，再应用方法'); return; }
-    try {
-      const r = await api(`/api/projects/${current}/methods/apply`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ methodId: b.dataset.id, options: {} })
-      });
-      toast(`已应用 ${r.method?.name || b.dataset.id} · ${r.revision}`);
-      await loadMethods(); await loadAll();
-    } catch (err) { toast('应用失败：' + err.message); }
-  });
-  main.querySelectorAll('.apply-material').forEach(b => b.onclick = async (e) => {
-    e.stopPropagation();
-    if (!current) { toast('先在侧栏选择项目，再应用材质'); return; }
-    try {
-      const r = await api(`/api/projects/${current}/materials/apply`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ materialId: b.dataset.id, options: {} })
-      });
-      toast(`已应用 ${r.material?.name || b.dataset.id} · ${r.revision}`);
-      await loadAll();
-    } catch (err) { toast('应用失败：' + err.message); }
   });
   const hs = $('#homeSearch');
   if (hs) hs.oninput = () => {
@@ -734,8 +750,8 @@ document.querySelectorAll('.nav-item').forEach(n => n.onclick = () => {
   n.classList.add('active');
   const nav = n.dataset.nav;
   if (nav === 'styles') { $('#styleQuery').focus(); return; }
-  homeMode = nav === 'tools' ? 'tools' : nav === 'methods' ? 'methods' : nav === 'materials' ? 'materials' : nav === 'assets' ? 'assets' : nav === 'workflows' ? 'workflows' : 'projects';
-  if (homeMode !== 'methods' && homeMode !== 'materials' && homeMode !== 'assets' && homeMode !== 'workflows') current = null;
+  homeMode = nav === 'tools' ? 'tools' : nav === 'methods' ? 'methods' : nav === 'materials' ? 'materials' : nav === 'assets' ? 'assets' : nav === 'workflows' ? 'workflows' : nav === 'skills' ? 'skills' : nav === 'library' ? 'library' : 'projects';
+  if (!['methods', 'materials', 'assets', 'workflows', 'skills', 'library'].includes(homeMode)) current = null;
   renderHome();
 });
 $('#promoClose').onclick = () => { $('.promo').style.display = 'none'; $('#app').style.minHeight = '100vh'; };
@@ -745,4 +761,30 @@ loadMethods().then(loadAll).catch(loadAll);
 loadWorkflows().catch(() => {});
 loadMaterials().catch(() => {});
 loadAssets().catch(() => {});
+loadSkills().catch(() => {});
+loadLibrary().catch(() => {});
+
+main.addEventListener('click', async ev => {
+  const sb = ev.target.closest('.flag-skill');
+  if (sb) {
+    if (!confirm('标记下架这条技能？记录会保留，但不再推荐。')) return;
+    try {
+      await api(`/api/skills/${encodeURIComponent(sb.dataset.id)}/deprecate`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'marked in workbench' })
+      });
+      toast('已标记下架'); await loadSkills(); renderHome();
+    } catch (e) { toast('标记失败：' + e.message); }
+    return;
+  }
+  const ab = ev.target.closest('.flag-asset');
+  if (ab) {
+    if (!confirm('标记下架这条素材？质量级会降为草稿。')) return;
+    try {
+      await api(`/api/library/${encodeURIComponent(ab.dataset.id)}/flag`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'marked in workbench' })
+      });
+      toast('已标记下架'); await loadLibrary(); renderHome();
+    } catch (e) { toast('标记失败：' + e.message); }
+  }
+});
 setInterval(loadProjects, 8000);

@@ -20,60 +20,12 @@ import { loadProjectFont } from './fonts.js';
 import { validateScene } from './validator.js';
 import { renderStills, makeContactSheet, jobs } from './renderer.js';
 import { qaReport, attachFrameHashes } from './qa.js';
-import { applyMethod } from './methods.js';
+import { applySkill, listSkills, readSkill, createSkillDraft, verifySkill, promoteSkill } from './skills.js';
 import { buildEvidence } from './director.js';
 
-const LIB_FILE = path.join(config.workspace, '_workflowLibrary.json');
 const JOB_DIR = path.join(config.workspace, '_workflowJobs');
 
-const TEMPLATES = [
-  {
-    id: 'product-launch-v2', name: '产品发布片', description: '钩子 → 事实 → 灰盒 → Look → 配乐 → 渲染 → QA → 导演证据',
-    inputs: ['title', 'brief', 'duration', 'cta', 'facts', 'profile'],
-    steps: [
-      { id: 'hook', tool: 'method.apply', methodId: 'hook-3s', args: { hookText: '${title}', cta: '${cta}' } },
-      { id: 'facts', tool: 'method.apply', methodId: 'facts-trace', args: { facts: '${facts}' } },
-      { id: 'graybox', tool: 'method.apply', methodId: 'graybox-stills', args: {} },
-      { id: 'look', tool: 'method.apply', methodId: 'look-apply', args: { preset: 'gold' } },
-      { id: 'score', tool: 'method.apply', methodId: 'score-arc', args: { shape: 'build-resolve' } },
-      { id: 'scene', tool: 'scene.build', args: { mode: 'template' } },
-      { id: 'render', tool: 'render.start', args: { profile: '${profile}' } },
-      { id: 'qa', tool: 'qa.report', args: {} },
-      { id: 'evidence', tool: 'director.evidence', args: {} },
-      { id: 'gate', tool: 'human.gate', label: '人工审阅 / 导演裁决 / 批准导出' }
-    ]
-  },
-  {
-    id: 'explainer-v2', name: '讲解片', description: '一句话主张 → 三结构 → 事实溯源 → 渲染 → QA',
-    inputs: ['title', 'brief', 'duration', 'idea', 'profile'],
-    steps: [
-      { id: 'idea', tool: 'method.apply', methodId: 'one-idea-turn-payoff', args: { idea: '${idea}' } },
-      { id: 'structures', tool: 'method.apply', methodId: 'three-structures', args: {} },
-      { id: 'facts', tool: 'method.apply', methodId: 'facts-trace', args: { facts: '${facts}' } },
-      { id: 'look', tool: 'method.apply', methodId: 'look-apply', args: { preset: 'clean' } },
-      { id: 'scene', tool: 'scene.build', args: { mode: 'template' } },
-      { id: 'render', tool: 'render.start', args: { profile: '${profile}' } },
-      { id: 'qa', tool: 'qa.report', args: {} },
-      { id: 'evidence', tool: 'director.evidence', args: {} },
-      { id: 'gate', tool: 'human.gate', label: '人工审阅' }
-    ]
-  },
-  {
-    id: 'social-cutdown-v2', name: '社媒竖版切条', description: '承接切 → 多版本 → 9:16 重编译 → 渲染 → QA',
-    inputs: ['title', 'brief', 'duration', 'profile'],
-    steps: [
-      { id: 'aspect', tool: 'spec.set', path: 'aspect', value: '9:16', args: {} },
-      { id: 'match', tool: 'method.apply', methodId: 'match-cut-ring', args: { window: 0.5 } },
-      { id: 'variants', tool: 'method.apply', methodId: 'variant-export', args: { variants: ['9:16', '1:1'] } },
-      { id: 'look', tool: 'method.apply', methodId: 'look-apply', args: { preset: 'cinematic' } },
-      { id: 'scene', tool: 'scene.build', args: { mode: 'template' } },
-      { id: 'render', tool: 'render.start', args: { profile: '${profile}' } },
-      { id: 'qa', tool: 'qa.report', args: {} },
-      { id: 'evidence', tool: 'director.evidence', args: {} },
-      { id: 'gate', tool: 'human.gate', label: '竖版安全区人工复核' }
-    ]
-  }
-];
+
 
 function interpolate(value, ctx) {
   if (typeof value === 'string') {
@@ -96,53 +48,53 @@ function interpolate(value, ctx) {
   return value;
 }
 
-async function readLib() {
-  try { return JSON.parse(await fsp.readFile(LIB_FILE, 'utf8')); }
-  catch { return { version: 1, workflows: {} }; }
-}
-async function writeLib(lib) {
-  await fsp.mkdir(config.workspace, { recursive: true });
-  await fsp.writeFile(LIB_FILE, JSON.stringify(lib, null, 2), 'utf8');
+function toWorkflow(s) {
+  return {
+    id: s.id, name: s.name, description: s.intent || '',
+    inputs: Object.keys(s.inputs || {}), steps: s.steps || [],
+    published: s.status === 'promoted', status: s.status, revision: s.revision,
+    createdAt: s.createdAt
+  };
 }
 
 export async function listWorkflows() {
-  const lib = await readLib();
-  const published = Object.values(lib.workflows || {}).map(w => ({ ...w, published: true }));
-  return [...TEMPLATES.map(t => ({ ...t, published: false })), ...published];
+  return (await listSkills({ kind: 'workflow', limit: 200 })).map(toWorkflow);
 }
 
 export async function readWorkflow(id) {
-  const all = await listWorkflows();
-  const found = all.find(w => w.id === id);
-  if (!found) throw Object.assign(new Error('Workflow not found: ' + id), { code: 'WORKFLOW_NOT_FOUND' });
-  return found;
+  const s = await readSkill(id);
+  if (s.kind !== 'workflow') throw Object.assign(new Error('Not a workflow skill: ' + id), { code: 'BAD_KIND' });
+  return toWorkflow(s);
 }
 
 export async function createWorkflow({ name, description = '', steps, id = null, publish = false }) {
   if (!Array.isArray(steps) || !steps.length) throw Object.assign(new Error('steps required'), { code: 'STEPS_REQUIRED' });
-  const wf = {
-    id: id || 'wf_' + makeId('').replace(/^_/, ''),
-    name: name || 'Untitled workflow', description,
-    inputs: [...new Set(steps.flatMap(s => Object.keys(s.args || {}).flatMap(k => {
-      const m = String(s.args[k]).match(/\$\{([^}]+)\}/g) || [];
-      return m.map(x => x.slice(2, -1));
-    })))],
-    steps, published: !!publish, createdAt: now()
-  };
-  if (publish) {
-    const lib = await readLib();
-    lib.workflows[wf.id] = wf;
-    await writeLib(lib);
+  const inputs = [...new Set(steps.flatMap(st => Object.keys(st.args || {}).flatMap(k => {
+    const m = String(st.args[k]).match(/\$\{([^}]+)\}/g) || [];
+    return m.map(x => x.slice(2, -1));
+  })))];
+  if (id) {
+    const existing = await readSkill(id);
+    if (existing.kind !== 'workflow') throw Object.assign(new Error('Not a workflow skill: ' + id), { code: 'BAD_KIND' });
+    return toWorkflow(existing);
   }
-  return wf;
+  const draft = await createSkillDraft({
+    name: name || 'Untitled workflow', kind: 'workflow', category: 'production',
+    intent: description || name || 'Reusable workflow', tags: ['workflow'],
+    inputs: Object.fromEntries(inputs.map(k => [k, '输入'])),
+    steps, outputs: {}, checks: ['每步执行成功'], budget: {},
+    provenance: 'created via workflow.create', license: 'MIT',
+    fromProjectId: null, fromRevision: null
+  });
+  if (publish) await publishWorkflow(draft.skill.id);
+  return toWorkflow(draft.skill);
 }
 
 export async function publishWorkflow(id) {
-  const wf = await readWorkflow(id);
-  const lib = await readLib();
-  lib.workflows[wf.id] = { ...wf, published: true, publishedAt: now() };
-  await writeLib(lib);
-  return lib.workflows[wf.id];
+  const verified = await verifySkill(id);
+  if (!verified.ok) throw Object.assign(new Error('workflow verification failed: ' + JSON.stringify(verified.verification?.errors || [])), { code: 'WORKFLOW_VERIFY_FAILED', applied: false });
+  const promoted = await promoteSkill({ id });
+  return toWorkflow(await readSkill(promoted.skillId));
 }
 
 async function saveJob(job) {
@@ -187,7 +139,7 @@ async function executeStep(step, job, ctx) {
   const args = interpolate(step.args || {}, ctx);
   switch (step.tool) {
     case 'method.apply':
-      return applyMethod(ctx.projectId, step.methodId, args);
+      return applySkill(ctx.projectId, step.methodId, args);
     case 'spec.set':
       return { revision: await setSpecValue(ctx.projectId, step.path, interpolate(step.value, ctx), `workflow spec.set ${step.path}`) };
     case 'look.set': {

@@ -11,11 +11,9 @@ process.env.CODEVIDEO_WORKSPACE = ws;
 process.env.CODEVIDEO_SKIP_WORKBENCH = '1';
 
 const store = await import('../src/store.js');
-const assets = await import('../src/assets.js');
+const assets = await import('../src/library.js');
 const archive = await import('../src/archive.js');
-const packs = await import('../src/packs.js');
-const methods = await import('../src/methods.js');
-const materials = await import('../src/materials.js');
+const sk = await import('../src/skills.js');
 const { renderSegment } = await import('../src/renderer.js');
 const { lintProject } = await import('../src/lint.js');
 const { readZip, writeZip } = await import('../src/zip.js');
@@ -152,22 +150,22 @@ await fsp.writeFile(tamperedPath, withExtra);
 await expectCode('import with extra file', () => archive.importArchive({ zipPath: tamperedPath }), 'ARCHIVE_MANIFEST_MISMATCH');
 ok('tamper detection: modified content and extra file rejected before any project is created');
 
-// ---- method pack
-const mlist = await methods.listMethods();
-const mids = mlist.slice(0, 2).map(m => m.id);
-const mats = (await materials.listMaterials()).slice(0, 1).map(m => m.id);
-const pk = await packs.exportMethodPack({ name: 'archive-check-pack', methodIds: mids, materialIds: mats, projectId: A });
-const ok0 = await packs.checkMethodPack({ zipPath: pk.path });
+// ---- skill pack
+const mlist = await sk.listSkills({ kind: 'method', limit: 2 });
+const mids = mlist.slice(0, 2).map(s => s.id);
+const mats = (await sk.listSkills({ kind: 'material', limit: 1 })).map(s => s.id);
+const pk = await sk.exportSkillPack({ name: 'archive-check-pack', skillIds: [...mids, ...mats], projectId: A });
+const ok0 = await sk.checkSkillPack({ zipPath: pk.path });
 if (!ok0.ok || !ok0.valid) fail('fresh pack should validate: ' + JSON.stringify(ok0.problems));
-ok(`method pack: ${pk.files} files validate (${mids.length} methods, ${mats.length} material)`);
+ok(`skill pack: ${pk.files} files validate (${mids.length} methods, ${mats.length} material)`);
 
 const pe = readZip(await fsp.readFile(pk.path));
-const altered = pe.map(e => e.name === `methods/${mids[0]}.json` ? { name: e.name, data: Buffer.from(e.data.toString('utf8').replace(/"name": "/, '"name": "X')) } : e);
+const altered = pe.map(e => e.name === `skills/${mids[0]}.json` ? { name: e.name, data: Buffer.from(e.data.toString('utf8').replace(/"name": "/, '"name": "X')) } : e);
 const badPackPath = path.join(ws, 'bad-pack.zip');
 await fsp.writeFile(badPackPath, writeZip(altered));
-const bad = await packs.checkMethodPack({ zipPath: badPackPath });
-if (bad.ok || !bad.problems.some(p => p.path === `methods/${mids[0]}.json` && /modified/.test(p.reason))) fail('tampered method not detected: ' + JSON.stringify(bad));
-ok('method pack: tampered method file reported as modified');
+const bad = await sk.checkSkillPack({ zipPath: badPackPath });
+if (bad.ok || !bad.problems.some(p => p.path === `skills/${mids[0]}.json` && /modified/.test(p.reason))) fail('tampered skill not detected: ' + JSON.stringify(bad));
+ok('skill pack: tampered skill file reported as modified');
 
 await fsp.rm(ws, { recursive: true, force: true });
 console.log(`\nARCHIVE CHECK PASSED (${results.length} checks)`);

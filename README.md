@@ -14,6 +14,14 @@
 
 人提的意见以「待处理批注」的形式进入项目：智能体读取 `video://projects/{id}/review` 资源（或使用 `apply-review` 提示词），逐条做最小改动，再用 `feedback(action:"resolve")` 回写处理结果。
 
+## 两层架构
+
+系统收敛为两层，业务中的经验与产物会回流，越做越好：
+
+- **第一层 Skill**：七类方法论（method / workflow / style / template / audio / material / asset-production）共用一份记录。agent 从成功业务中创建 `draft`，用 `skill(action:"verify")` 在干净项目里重放验证，再用 `skill(action:"promote")` 提升为正式技能；`skill.recommend` 按真实使用证据排序。
+- **第二层 素材库**：素材带六维分类（媒体类型 / 用途 / 质量级 / 许可 / 来源 / 形态参数）和可复用的 `renderAt` 代码片段。`library.derive` 从项目产物入池，`library.curate` 按条件升级，`library.instantiate` 把代码素材带参数注入新项目且帧可复现。
+- **闭环**：业务用 skill 做出素材 → 素材入池；成功的流程 → 提炼成 skill 回第一层；下一次业务先检索两层。人在工作台只做画面点评、批准交付和「标记下架」，不创建或编辑。
+
 架构重构：[需求文档-两层架构.md](./需求文档-两层架构.md)（Skill 层与素材库的产品需求）· [技术实现文档-两层架构.md](./技术实现文档-两层架构.md)（数据模型、接口、迁移与测试）。
 
 研究文档：[代码生成视频-调研综述.md](./代码生成视频-调研综述.md) · [MVP产品规划.md](./MVP产品规划.md) · [技术路径可行性研究-创意方法层.md](./技术路径可行性研究-创意方法层.md) · [场景测试-雨夜十字路口.md](./场景测试-雨夜十字路口.md)（写实人物提示词压力测试与问题清单）· [技术调研-照片级写实路径.md](./技术调研-照片级写实路径.md)（从程序化几何到照片级写实的技术路线调研）· [场景测试-路径追踪M2.md](./场景测试-路径追踪M2.md)（WebGPU/OIDN 后端验收与问题清单）· [场景测试-雨夜路口M3.md](./场景测试-雨夜路口M3.md)（雨夜场景路径追踪重建与材质边界）· [场景测试-雨夜撑伞女人-原创致敬.md](./场景测试-雨夜撑伞女人-原创致敬.md)（受限许可参考素材的处理与原创致敬工作流）· [场景测试-CC0在线资产接入.md](./场景测试-CC0在线资产接入.md)（智能体自主寻找 CC0 资产并接入渲染的链路）· [场景测试-glTF人物通道.md](./场景测试-glTF人物通道.md)（外部 3D 人物经 GLTFLoader 进入路径追踪场景）· [场景测试-方案B动态场景.md](./场景测试-方案B动态场景.md)（Three.js 全场景同步、骨骼动画与手持道具）· [版本-v0.5-收敛.md](./版本-v0.5-收敛.md)（域工具、写入守卫与主链/实验分界）。
@@ -102,11 +110,11 @@ npm run smoke
 | `reference` | extract（`apply:true` 时写入） |
 | `samples` | list |
 | `director` | evidence* / review / verdict* / fixplan* / scope_diff / benchmarks / compare* / compare_save* |
-| `method` | list / read / recommend / apply* |
+| `skill` | list / read / recommend / apply* / draft* / verify* / promote* / deprecate* / pack_export / pack_check |
 | `workflow` | list / create* / run* / status / resume* / publish* |
-| `material` | list / read / recommend / apply* |
+| `material` | skill 库的 kind=material 视图（list / read / recommend / apply*） |
 | `pathtrace` | info / configure*（experimental 后端） |
-| `asset` | add* / list / read / bind* / remove* |
+| `library` | add* / list / read / analyze / classify / search / bind* / remove* / derive* / curate* / instantiate* |
 | `version` | list / read / snapshot* / restore*（恢复会产生新 revision） |
 | `verify` | render / read / layout / reproduce / lint |
 
@@ -116,7 +124,7 @@ npm run smoke
 { "tool": "scene", "arguments": { "action": "build", "projectId": "p_...", "mode": "template" } }
 ```
 
-**旧的点号名仍然可用**，不会被 tools/list 广告：`scene(action:"build")` 会被别名桥接到 `scene` 的 `build` 动作；`brand(action:"memory")`、`director(action:"taste")` 分别桥接到 `brand`、`taste`。新代码与新文档只用域工具名。
+**v0.13 是开发期重建，没有兼容层**：旧工具名与别名已全部移除，`npm run tools` 打印 25 个域、legacy 为 0。`workflow` / `material` / `style` 是同一份 skill 库上的视图，不是别名。
 
 ### 写入守卫（v0.5）
 
@@ -131,7 +139,7 @@ npm run smoke
 - 幂等缓存存放在项目目录 `history/requests/<requestId>.json`，不缓存帧预览图。
 
 MCP Resources：`video://styles`、`video://styles/{id}`、`video://projects/{id}/spec`、`video://projects/{id}/qa`、`video://projects/{id}/review`（人提的待处理批注与修复卡）、`video://director/rubric`、`video://director/ai-tells`、`video://director/benchmarks`。
-MCP Prompts：`brief-to-spec`、`review-qa`、`apply-review`（逐条处理人的批注并回写）。
+MCP Prompts：`brief-to-spec`、`review-qa`、`apply-review`（逐条处理人的批注并回写）、`skill-author`（把成功流程沉淀成技能）、`library-curate`（把项目产物沉淀成素材）。
 
 ## 推荐调用顺序
 
@@ -139,7 +147,7 @@ MCP Prompts：`brief-to-spec`、`review-qa`、`apply-review`（逐条处理人�
 
 ```
 project(action:"create")
-  → style(action:"recommend") → style(action:"read")
+  → skill(action:"recommend") → library(action:"search") → skill(action:"read")
   → plan(action:"storyboard")       （与人在对话中确认分镜与三种讲法）
   → reference(action:"extract", apply:true)（可选：抓品牌官网配色/字体）
   → look(action:"set") / score(action:"set")（声明式美术与配乐，独立于场景代码）
@@ -159,6 +167,8 @@ project(action:"create")
   → director(action:"scope_diff")   （证明修复范围外像素未变）
   → qa(action:"diff")               （证明改动是局部的）
   → feedback(action:"resolve")      （逐条回写处理结果）
+  → skill(action:"draft") → skill(action:"verify") → skill(action:"promote")（把这次成功的做法沉淀回第一层）
+  → library(action:"derive") → library(action:"curate")（把这次做好的素材沉淀回第二层）
   → 人在工作台批准 → deliver(action:"export", approvalToken)
 ```
 
@@ -232,9 +242,9 @@ Rubric 来自三份 MIT 项目，已 vendored 到 `vendor/director-skills/` 并�
 
 ## 方法层（P1）
 
-创意方法是可复用的一等资产，不是 prompt 字符串。`method(action:"apply")` 会把方法绑定进 `spec.methods` 与对应字段（如 `hook`、`matchCut`、`facts`），产生新 revision；template 编译器直接消费 `hook`（前三秒承诺/CTA）与 `matchCut`（贯穿切点的金色环），其余方法返回下一步工具建议。帧缓存指纹已纳入方法相关 spec 字段，方法变化会让缓存失效。
+创意方法是可复用的一等资产，不是 prompt 字符串。`skill(action:"apply")` 会把方法绑定进 `spec.methods` 与对应字段（如 `hook`、`matchCut`、`facts`），产生新 revision；template 编译器直接消费 `hook`（前三秒承诺/CTA）与 `matchCut`（贯穿切点的金色环），其余方法返回下一步工具建议。帧缓存指纹已纳入方法相关 spec 字段，方法变化会让缓存失效。
 
-方法库默认 15 个：`hook-3s`、`cinematic-no-text`、`one-idea-turn-payoff`、`three-structures`、`facts-trace`、`graybox-stills`、`procedural-primitive`、`material-bake`、`look-apply`、`match-cut-ring`、`score-arc`、`silence-before-payoff`、`test-matrix`、`scope-diff`、`variant-export`。库文件在工作区 `_methodLibrary.json`，可直接编辑；新增内置方法会自动合并到旧库。工作台「方法」页只读展示方法库，按类别筛选；应用方法由智能体通过 `method(action:"apply")` 完成。
+方法库默认 15 个：`hook-3s`、`cinematic-no-text`、`one-idea-turn-payoff`、`three-structures`、`facts-trace`、`graybox-stills`、`procedural-primitive`、`material-bake`、`look-apply`、`match-cut-ring`、`score-arc`、`silence-before-payoff`、`test-matrix`、`scope-diff`、`variant-export`。库文件在工作区 `_methodLibrary.json`，可直接编辑；新增内置方法会自动合并到旧库。工作台「方法」页只读展示方法库，按类别筛选；应用方法由智能体通过 `skill(action:"apply")` 完成。
 
 详细背景见 [技术路径可行性研究-创意方法层.md](./技术路径可行性研究-创意方法层.md)。
 
@@ -244,7 +254,7 @@ Rubric 来自三份 MIT 项目，已 vendored 到 `vendor/director-skills/` 并�
 
 ## 材质层（M1）
 
-`src/materials.js` 提供三套程序化 OpenPBR/MaterialX 配方：`skin-sss`、`cloth-sheen`、`wet-asphalt-lagarde`。每套配方包含参数、步骤、GLSL 参考实现、检查项、预算与来源。`material(action:"apply")` 把配方写入 `spec.materials`，帧缓存与预算估算都会纳入材质变更；manifest 记录材质库与配方来源。`examples/material-recipes.html` 是单帧验收场景。
+`src/materials.js` 提供三套程序化 OpenPBR/MaterialX 配方：`skin-sss`、`cloth-sheen`、`wet-asphalt-lagarde`。每套配方包含参数、步骤、GLSL 参考实现、检查项、预算与来源。`skill(action:"apply")` 把配方写入 `spec.materials`，帧缓存与预算估算都会纳入材质变更；manifest 记录材质库与配方来源。`examples/material-recipes.html` 是单帧验收场景。
 
 ## 离线路径追踪层（M2）
 
@@ -261,13 +271,13 @@ v0.5 起明确区分两条渲染路线：
 
 实验后端不参与主链回归：`npm run smoke` 只跑 template + custom 主链，不依赖 MuTracer。
 
-`"rainy-night-woman"` 是原创雨夜撑伞女人近景，验收项目同为 `p_mx30ftz8a359a9`：受限许可的 iStock 参考图只注册为溯源素材、未绑定渲染；后续通过 `asset(action:"add")` / `asset(action:"bind")` 接入 Poly Haven 的 CC0 夜间街道 HDRI 与沥青三张 PBR 贴图，终版 `r017` QA pass 100、确定性 true，导演 `one-more-pass`（P1：人物几何与伞柄连接）。
+`"rainy-night-woman"` 是原创雨夜撑伞女人近景，验收项目同为 `p_mx30ftz8a359a9`：受限许可的 iStock 参考图只注册为溯源素材、未绑定渲染；后续通过 `library(action:"add")` / `library(action:"bind")` 接入 Poly Haven 的 CC0 夜间街道 HDRI 与沥青三张 PBR 贴图，终版 `r017` QA pass 100、确定性 true，导演 `one-more-pass`（P1：人物几何与伞柄连接）。
 
 ## 素材层（agent-supplied assets）
 
-智能体可通过 `asset(action:"add")` 提供素材：参考图、HDRI、PBR 贴图、glTF 模型、音频或文档。支持 `dataBase64` 内联字节或 `http(s)` URL 抓取，可指定项目级或 workspace 级作用域。每条素材都写入 `_assetLibrary.json`，记录 `source / license / author / notes / bytes / sha256`；项目级素材同时写入 `spec.assets` 并产生新 revision。
+智能体可通过 `library(action:"add")` 提供素材：参考图、HDRI、PBR 贴图、glTF 模型、音频或文档。支持 `dataBase64` 内联字节或 `http(s)` URL 抓取，可指定项目级或 workspace 级作用域。每条素材都写入 `_assetLibrary.json`，记录 `source / license / author / notes / bytes / sha256`；项目级素材同时写入 `spec.assets` 并产生新 revision。
 
-`asset(action:"list")` / `asset(action:"read")` 查看溯源与许可等级，`asset(action:"bind", projectId, assetId, target)` 绑定槽位。许可门禁：未声明许可证、专有/禁止商用等受限素材**默认禁止绑定渲染**，需 `rightsConfirmed:true`（仅应在人工确认授权后使用）。`environment` 槽位接受 HDRI：文件复制到 `scene/assets/`，再嵌入场景 HTML 的 data URL（Chrome 不允许 `file://` 页面 `fetch()` 同级文件），重建路径追踪场景后生效。`ground` 槽位用 `channel=albedo|roughness|normal` 接入 PBR 贴图。`character` 槽位接受 glTF/GLB：由 `src/gltf-bridge.bundle.js`（Three.js GLTFLoader + MuTracer UMD 的 `THREESync`）逐帧同步并做骨骼蒙皮；`prop` 槽位用 `anchor` 指定骨骼（如 `RightHand`），道具每帧跟随手部世界变换。`spec.pathtrace.animation`（clip / timeScale / loop / startOffset）决定时间映射并进入帧缓存指纹与 manifest；`qa(action:"report")` 新增运动帧比例指标。方案 B 场景模板把整个场景放在 Three.js 中描述，由 THREESync 统一同步，见 `场景测试-方案B动态场景.md`。
+`library(action:"list")` / `library(action:"read")` 查看溯源与许可等级，`library(action:"bind", projectId, assetId, target)` 绑定槽位。许可门禁：未声明许可证、专有/禁止商用等受限素材**默认禁止绑定渲染**，需 `rightsConfirmed:true`（仅应在人工确认授权后使用）。`environment` 槽位接受 HDRI：文件复制到 `scene/assets/`，再嵌入场景 HTML 的 data URL（Chrome 不允许 `file://` 页面 `fetch()` 同级文件），重建路径追踪场景后生效。`ground` 槽位用 `channel=albedo|roughness|normal` 接入 PBR 贴图。`character` 槽位接受 glTF/GLB：由 `src/gltf-bridge.bundle.js`（Three.js GLTFLoader + MuTracer UMD 的 `THREESync`）逐帧同步并做骨骼蒙皮；`prop` 槽位用 `anchor` 指定骨骼（如 `RightHand`），道具每帧跟随手部世界变换。`spec.pathtrace.animation`（clip / timeScale / loop / startOffset）决定时间映射并进入帧缓存指纹与 manifest；`qa(action:"report")` 新增运动帧比例指标。方案 B 场景模板把整个场景放在 Three.js 中描述，由 THREESync 统一同步，见 `场景测试-方案B动态场景.md`。
 
 工作台新增「素材」页，可查看所有素材的许可等级、来源与绑定状态。
 
@@ -321,6 +331,9 @@ v0.5 起明确区分两条渲染路线：
 
 ```bash
 npm run styles:check   # 校验风格库完整性与空模板
+npm run check:tools    # 25 个域、legacy 为 0
+npm run check:skills   # 第一层：统一存储、生命周期、提升门槛、skill pack
+npm run check:library  # 第二层：分类、策展、许可门禁、代码素材确定性
 npm run smoke          # 端到端：创建→风格→分镜→渲染→QA→批准→导出
 ```
 

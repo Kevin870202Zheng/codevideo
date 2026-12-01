@@ -16,7 +16,7 @@ const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 
 const { findFfmpeg } = await import('../src/config.js');
 const store = await import('../src/store.js');
-const assets = await import('../src/assets.js');
+const assets = await import('../src/library.js');
 const { editTimeline } = await import('../src/timeline.js');
 const { compileTemplateScene } = await import('../src/scene-build.js');
 const { renderStills, closeBrowser, mixTracks } = await import('../src/renderer.js');

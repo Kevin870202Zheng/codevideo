@@ -14,8 +14,9 @@ import path from 'node:path';
 import fsp from 'node:fs/promises';
 import { config, log } from './config.js';
 import { ensureDir, sha256, makeId, now, fileExists } from './util.js';
-import { getProject, saveSpec, nextRevision, appendDecision, writeProjectFile } from './store.js';
+import { getProject, projectDir, saveSpec, nextRevision, appendDecision, writeProjectFile, projectFileExists, readProjectFile } from './store.js';
 import { probeVideo, probeAudio } from './video.js';
+import { assertRevision, replayOrRun, logEvent } from './learning.js';
 import { normaliseClip } from './clips.js';
 
 const LIB = path.join(config.workspace, '_assetLibrary.json');
@@ -97,7 +98,7 @@ export async function addAsset(input = {}) {
   const existing = (await readLib()).assets?.find(a => a.sha256 === digest && a.scope === scope
     && (scope === 'workspace' || a.projectId === input.projectId));
   if (existing) {
-    return { ok: true, deduplicated: true, asset: existing, warnings: ['same bytes already registered; reused existing asset id'], nextTools: ['asset.bind'] };
+    return { ok: true, deduplicated: true, asset: existing, warnings: ['same bytes already registered; reused existing asset id'], nextTools: ['library.bind'] };
   }
   const ext = extOf(input.filename || input.url || input.filePath || '') || EXT[kind][0];
   if (!EXT[kind].includes(ext)) {
@@ -130,7 +131,22 @@ export async function addAsset(input = {}) {
     author: String(input.author || 'unknown').slice(0, 200),
     notes: String(input.notes || '').slice(0, 1000),
     bytes: buf.length, sha256: sha256(buf), addedAt: now(),
-    usageRights: r, bound: null, ...(media ? { media } : {})
+    usageRights: r, bound: null, ...(media ? { media } : {}),
+    taxonomy: {
+      media: kind,
+      purpose: Array.isArray(input.purpose) ? input.purpose.slice(0, 12) : input.purpose ? [String(input.purpose)] : [],
+      quality: 'draft',
+      traits: input.traits && typeof input.traits === 'object' ? input.traits : {}
+    },
+    code: input.code && typeof input.code === 'object' ? input.code : null,
+    provenance: {
+      projectId: input.projectId || null,
+      revision: input.fromRevision || null,
+      skillId: input.skillId || null,
+      derivedFrom: input.derivedFrom || null
+    },
+    usage: { projects: [], count: 0 },
+    revision: 'r001'
   };
   if (input.projectId) asset.projectId = input.projectId;
   const lib = await readLib();
@@ -141,7 +157,7 @@ export async function addAsset(input = {}) {
 
   const warnings = [];
   if (r.note) warnings.push(r.tier + ':' + r.note.trim());
-  if (kind === 'hdri' && scope === 'workspace') warnings.push('workspace 级 HDRI 可用 asset.bind 绑定到项目。');
+  if (kind === 'hdri' && scope === 'workspace') warnings.push('workspace 级 HDRI 可用 library.bind 绑定到项目。');
 
   if (scope === 'project') {
     const meta = await getProject(input.projectId);
@@ -151,15 +167,15 @@ export async function addAsset(input = {}) {
       license: asset.license, author: asset.author, sha256: asset.sha256,
       bytes: asset.bytes, addedAt: asset.addedAt
     });
-    await saveSpec(input.projectId, spec, `asset.add ${kind} ${id}`);
-    await nextRevision(input.projectId, `asset.add ${kind} ${id}`);
-    await appendDecision(input.projectId, `[asset] ${kind} ${id} · ${asset.license} · ${asset.sha256.slice(0, 12)}`);
+    await saveSpec(input.projectId, spec, `library.add ${kind} ${id}`);
+    await nextRevision(input.projectId, `library.add ${kind} ${id}`);
+    await appendDecision(input.projectId, `[library] ${kind} ${id} · ${asset.license} · ${asset.sha256.slice(0, 12)}`);
   }
   return {
     ok: true, asset, warnings,
     nextTools: scope === 'project'
-      ? ['asset.list', 'asset.bind', 'pathtrace.configure', 'scene.build(mode:"pathtrace")']
-      : ['asset.bind', 'asset.list']
+      ? ['library.list', 'library.bind', 'pathtrace.configure', 'scene.build']
+      : ['library.curate', 'library.bind', 'library.list']
   };
 }
 
@@ -177,11 +193,14 @@ export async function assetReferences() {
   return refs;
 }
 
-export async function listAssets({ projectId = '', kind = '' } = {}) {
+export async function listAssets({ projectId = '', kind = '', media = '', purpose = '', quality = '' } = {}) {
   const lib = await readLib();
   let all = lib.assets || [];
   if (projectId) all = all.filter(a => a.scope === 'workspace' || a.projectId === projectId);
   if (kind) all = all.filter(a => a.kind === kind);
+  if (media) all = all.filter(a => a.taxonomy?.media === media);
+  if (purpose) all = all.filter(a => (a.taxonomy?.purpose || []).includes(purpose));
+  if (quality) all = all.filter(a => (a.taxonomy?.quality || 'draft') === quality);
   const refs = await assetReferences();
   return all.map(a => ({
     ...a,
@@ -384,8 +403,8 @@ export async function bindAsset(projectId, assetId, target = 'reference', option
           ? '贴图已复制到 scene/assets；重新执行 scene.build(mode:"pathtrace") 后作为沥青 map/roughnessMap/normalMap 生效。'
           : '绑定已写入 spec.assets（仅记录溯源与导演参考）。',
     nextTools: target === 'environment'
-      ? ['scene.build(mode:"pathtrace")', 'preview.stills', 'render.start']
-      : ['director.evidence', 'deliver.manifest']
+      ? ['scene.build', 'preview.stills', 'render.start']
+      : ['director.evidence', 'deliver']
   };
 }
 
@@ -405,4 +424,228 @@ export async function removeAsset(id) {
   lib.assets = lib.assets.filter(a => a.id !== id);
   await writeLib(lib);
   return { ok: true, removed: id };
+}
+
+// ---------------------------------------------------------------------------
+// Two-layer library: classification, curation, code instantiation.
+// ---------------------------------------------------------------------------
+
+function bumpRevision(rev) {
+  const n = Number(String(rev || 'r000').replace(/^r/, '')) || 0;
+  return 'r' + String(n + 1).padStart(3, '0');
+}
+
+function kindForFile(filename) {
+  const ext = extOf(filename);
+  const hit = Object.entries(EXT).find(([, list]) => list.includes(ext));
+  return hit ? hit[0] : 'document';
+}
+
+/** Static check of a reusable scene fragment. Same contract as scene code. */
+export function checkSceneFragment(entry) {
+  const banned = ['Math.random', 'Date.now', 'performance.now', 'requestAnimationFrame', 'setInterval', '@keyframes', 'animation:', 'transition:'];
+  const text = String(entry || '');
+  const violations = banned.filter(token => text.includes(token));
+  return { ok: violations.length === 0, violations };
+}
+
+export async function analyzeAsset(id) {
+  const a = await readAsset(id);
+  const src = a.scope === 'project'
+    ? path.join(config.workspace, a.projectId || '', a.storedPath)
+    : path.join(config.workspace, a.storedPath);
+  const exists = await fileExists(src);
+  let media = a.media || null;
+  if (exists && ['video', 'audio'].includes(a.kind)) {
+    try { media = a.kind === 'video' ? await probeVideo(src) : await probeAudio(src); }
+    catch (e) { media = { error: e.message }; }
+  }
+  const code = a.code ? checkSceneFragment(a.code.entry) : null;
+  const r = a.usageRights || rights(a.license);
+  return {
+    assetId: id, kind: a.kind, taxonomy: a.taxonomy || null,
+    exists, media, rights: r, code,
+    quality: a.taxonomy?.quality || 'draft',
+    bindable: !!r.allowed,
+    issues: [
+      ...(!exists ? ['file missing'] : []),
+      ...(!r.allowed ? ['licence not usable'] : []),
+      ...(code && !code.ok ? code.violations : [])
+    ]
+  };
+}
+
+/** Suggest taxonomy from a file name / skill id without writing. */
+export async function classifyAsset(input = {}) {
+  const kind = input.kind || kindForFile(input.filename || '');
+  const text = `${input.name || ''} ${input.filename || ''} ${input.source || ''} ${input.skillId || ''}`.toLowerCase();
+  const purpose = [];
+  const rules = [
+    ['ambience|环境|氛围', 'ambience'], ['transition|转场', 'transition'],
+    ['b-roll|B-roll|空镜'.toLowerCase(), 'b-roll'], ['title|标题', 'title-card'],
+    ['bgm|配乐|music', 'bgm'], ['foley|音效|sfx', 'foley'],
+    ['font|字体', 'font'], ['reference|参考', 'reference'], ['hook|开场|钩子', 'hook']
+  ];
+  for (const [pattern, tag] of rules) if (new RegExp(pattern, 'i').test(text) && !purpose.includes(tag)) purpose.push(tag);
+  const traits = {};
+  if (input.durationSec != null) traits.durationSec = Number(input.durationSec);
+  if (input.bpm != null) traits.bpm = Number(input.bpm);
+  if (input.mood) traits.mood = Array.isArray(input.mood) ? input.mood : [String(input.mood)];
+  return { media: kind, purpose, quality: 'draft', traits, license: input.license || 'unspecified' };
+}
+
+/** A human reviewer can flag an asset down; it drops to draft and stops ranking. */
+export async function flagAsset({ id, reason = '' } = {}) {
+  const a = await readAsset(id);
+  const flags = [...(a.flags || []), { reason: reason || 'flagged by reviewer', at: now() }];
+  const out = await patchAsset(id, { flags, taxonomy: { ...(a.taxonomy || {}), quality: 'draft' } });
+  await logEvent({ type: 'asset.flag', assetId: id, detail: { reason } });
+  return { assetId: id, quality: 'draft', revision: out.revision, flags: flags.length };
+}
+
+export async function searchAssets({ query = '', media = '', purpose = '', quality = '', limit = 10 } = {}) {
+  const all = await listAssets({ media, purpose, quality });
+  const tokens = String(query).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(t => t.length > 1);
+  const scored = all.map(a => {
+    const hay = `${a.id} ${a.name} ${a.source} ${(a.taxonomy?.purpose || []).join(' ')} ${(a.taxonomy?.traits?.mood || []).join(' ')}`.toLowerCase();
+    let score = 0;
+    for (const t of tokens) if (hay.includes(t)) score += 3;
+    score += { curated: 6, verified: 3, draft: 0 }[a.taxonomy?.quality || 'draft'] || 0;
+    score += Math.min(4, Number(a.usage?.count || 0));
+    if (a.flags?.length) score -= 30;
+    if (!a.usageRights?.allowed) score -= 20;
+    return { asset: a, score };
+  }).filter(x => x.score > -10).sort((a, b) => b.score - a.score);
+  return scored.slice(0, Math.max(1, Math.min(50, limit))).map(x => ({
+    id: x.asset.id, name: x.asset.name, kind: x.asset.kind, score: x.score,
+    taxonomy: x.asset.taxonomy, license: x.asset.license, usageRights: x.asset.usageRights,
+    usage: x.asset.usage, hasCode: !!x.asset.code
+  }));
+}
+
+async function patchAsset(id, patch) {
+  const lib = await readLib();
+  const a = (lib.assets || []).find(x => x.id === id);
+  if (!a) throw Object.assign(new Error('Asset not found: ' + id), { code: 'ASSET_NOT_FOUND' });
+  Object.assign(a, patch);
+  a.revision = bumpRevision(a.revision);
+  a.updatedAt = now();
+  await writeLib(lib);
+  return a;
+}
+
+/**
+ * Turn artifacts of a project revision into workspace-level reusable assets.
+ * Nothing is invented: every entry keeps its sha256, licence and source project.
+ */
+export async function deriveAsset({ projectId, revision = null, paths = [], skillId = null, taxonomy = null, code = null } = {}) {
+  if (!projectId) throw Object.assign(new Error('projectId required'), { code: 'PROJECT_REQUIRED' });
+  if (!Array.isArray(paths) || !paths.length) throw Object.assign(new Error('paths must be a non-empty array'), { code: 'PATHS_REQUIRED' });
+  const meta = await getProject(projectId);
+  const base = projectDir(projectId);
+  const derived = [];
+  for (const rel of paths) {
+    const abs = path.resolve(base, String(rel));
+    if (!abs.startsWith(base + path.sep)) throw Object.assign(new Error('path escapes project directory: ' + rel), { code: 'PATH_ESCAPE' });
+    if (!(await fileExists(abs))) throw Object.assign(new Error('artifact missing: ' + rel), { code: 'ARTIFACT_MISSING' });
+    const buf = await fsp.readFile(abs);
+    const filename = path.basename(abs);
+    const kind = taxonomy?.media || kindForFile(filename);
+    const fromSpec = (meta.spec?.assets || []).find(a => a.storedPath === rel || a.filename === filename);
+    const reg = await addAsset({
+      kind, filename, dataBase64: buf.toString('base64'), scope: 'workspace',
+      name: filename, source: `${projectId}${revision ? '@' + revision : ''}:${rel}`,
+      license: fromSpec?.license || 'unspecified', author: fromSpec?.author || 'agent',
+      purpose: taxonomy?.purpose || [], traits: taxonomy?.traits || {},
+      skillId, fromRevision: revision, derivedFrom: rel
+    });
+    const a = reg.asset;
+    if (reg.deduplicated) {
+      await patchAsset(a.id, {
+        provenance: { projectId, revision, skillId, derivedFrom: rel },
+        code: code || null
+      });
+    }
+    derived.push({ id: a.id, kind: a.kind, sha256: a.sha256, bytes: a.bytes, scope: a.scope });
+  }
+  await logEvent({ type: 'asset.derive', projectId, revision, skillId, detail: { count: derived.length } });
+  return { ok: true, projectId, revision, derived, quality: 'draft', nextTools: ['library.analyze', 'library.curate'] };
+}
+
+/** Promote an asset through draft -> verified -> curated. Rights are checked independently. */
+export async function curateAsset({ id, taxonomy = null, quality = null, humanReviewed = false, expectedRevision = null, requestId = null } = {}) {
+  return replayOrRun(requestId, async () => {
+    const a = await readAsset(id);
+    assertRevision(a.revision, expectedRevision, 'asset');
+    const info = await analyzeAsset(id);
+    const target = quality || (humanReviewed ? 'curated' : 'verified');
+    if (!['verified', 'curated'].includes(target)) {
+      throw Object.assign(new Error('quality must be verified or curated'), { code: 'BAD_QUALITY', applied: false });
+    }
+    if (!info.exists) throw Object.assign(new Error('cannot curate a missing file'), { code: 'ASSET_FILE_MISSING', applied: false });
+    if (!info.rights.allowed) throw Object.assign(new Error(`licence ${a.license} is ${info.rights.tier}; no render binding is allowed`), { code: 'RIGHTS_NOT_CONFIRMED', applied: false });
+    if (a.kind === 'video' || a.kind === 'audio') {
+      if (info.media?.error) throw Object.assign(new Error('media probe failed: ' + info.media.error), { code: 'MEDIA_PROBE_FAILED', applied: false });
+    }
+    if (a.code && !info.code?.ok) throw Object.assign(new Error('scene fragment violates the code contract: ' + info.code.violations.join(', ')), { code: 'FRAGMENT_INVALID', applied: false });
+    if (target === 'curated') {
+      const enough = Number(a.usage?.count || 0) >= 2 || humanReviewed === true;
+      if (!enough) throw Object.assign(new Error('curated requires two successful reuses or human review'), { code: 'QUALITY_GATE', applied: false });
+    }
+    const merged = taxonomy ? {
+      media: taxonomy.media || a.taxonomy?.media || a.kind,
+      purpose: taxonomy.purpose || a.taxonomy?.purpose || [],
+      quality: target,
+      traits: { ...(a.taxonomy?.traits || {}), ...(taxonomy.traits || {}) }
+    } : { ...(a.taxonomy || {}), quality: target };
+    const out = await patchAsset(id, { taxonomy: merged, humanReviewed: humanReviewed || a.humanReviewed || false });
+    await logEvent({ type: 'asset.curate', assetId: id, projectId: a.provenance?.projectId || null, detail: { quality: target } });
+    return {
+      assetId: id, quality: target, revision: out.revision,
+      licence: a.license, rights: info.rights.tier,
+      nextTools: a.code ? ['library.instantiate', 'library.search'] : ['library.bind', 'library.search']
+    };
+  });
+}
+
+/** Inject a code-bearing asset into a project scene and record the revision. */
+export async function instantiateAsset({ assetId, projectId, args = {}, expectedRevision = null, requestId = null } = {}) {
+  return replayOrRun(requestId, async () => {
+    const a = await readAsset(assetId);
+    const meta = await getProject(projectId);
+    assertRevision(meta.revision, expectedRevision, 'project');
+    if (!a.code) throw Object.assign(new Error('asset has no reusable code fragment'), { code: 'NO_CODE', applied: false });
+    if (!(a.usageRights?.allowed)) throw Object.assign(new Error(`asset licence ${a.license} is not usable for rendering`), { code: 'RIGHTS_NOT_CONFIRMED', applied: false });
+    const contract = checkSceneFragment(a.code.entry);
+    if (!contract.ok) throw Object.assign(new Error('fragment violates the code contract: ' + contract.violations.join(', ')), { code: 'FRAGMENT_INVALID', applied: false });
+    if (!(await projectFileExists(projectId, 'scene/index.html'))) {
+      throw Object.assign(new Error('scene not built; call scene.build first'), { code: 'NO_SCENE', applied: false });
+    }
+    const params = { ...(a.code.params || {}), ...(args || {}) };
+    const paramsHash = sha256(Buffer.from(JSON.stringify(params)));
+    const injection = [
+      'window.__libraryFragments=window.__libraryFragments||[];',
+      `window.__libraryFragments.push({id:${JSON.stringify(assetId)},fn:${a.code.entry},params:${JSON.stringify(params)}});`,
+      '(function(){var _r=window.renderAt;window.renderAt=function(t){_r(t);var c=document.getElementById("c");if(!c)return;var ctx=c.getContext("2d");if(!ctx)return;for(var i=0;i<window.__libraryFragments.length;i++){var f=window.__libraryFragments[i];try{f.fn(ctx,t,c.width,c.height,f.params);}catch(e){}}};})();'
+    ].join('\n');
+    const html = await readProjectFile(projectId, 'scene/index.html');
+    const at = html.lastIndexOf('</script>');
+    const next = at >= 0 ? html.slice(0, at) + '\n' + injection + '\n' + html.slice(at) : html + '\n<script>' + injection + '</script>';
+    await writeProjectFile(projectId, 'scene/index.html', next);
+    const spec = JSON.parse(JSON.stringify(meta.spec || {}));
+    const binding = { id: assetId, sha256: a.sha256, params, paramsHash, revision: meta.revision };
+    spec.libraryAssets = (spec.libraryAssets || []).filter(x => x.id !== assetId).concat(binding);
+    await saveSpec(projectId, spec, `library.instantiate ${assetId}`);
+    const revision = await nextRevision(projectId, `library.instantiate ${assetId}`);
+    await appendDecision(projectId, `[library] instantiated ${assetId} (${a.sha256.slice(0, 12)}) with params ${paramsHash.slice(0, 12)}`);
+    await patchAsset(assetId, {
+      usage: { projects: [...new Set([...(a.usage?.projects || []), projectId])], count: Number(a.usage?.count || 0) + 1 }
+    });
+    await logEvent({ type: 'asset.instantiate', assetId, projectId, revision, detail: { paramsHash } });
+    return {
+      projectId, revision, assetId, params, paramsHash,
+      note: 'Fragment runs after renderAt; its sha256 and params are part of the frame-cache key.',
+      nextTools: ['preview.stills', 'verify.reproduce', 'qa.report']
+    };
+  });
 }

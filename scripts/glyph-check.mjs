@@ -14,7 +14,7 @@ const FONT = path.resolve('vendor/fonts/NotoSansSC-Subset.ttf');
 const LICENCE = 'OFL-1.1 (Noto Sans SC)';
 
 const store = await import('../src/store.js');
-const assets = await import('../src/assets.js');
+const assets = await import('../src/library.js');
 const { lintProject } = await import('../src/lint.js');
 const { readGlyphMap, missingGlyphs } = await import('../src/glyphs.js');
 

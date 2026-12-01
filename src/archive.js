@@ -2,7 +2,7 @@ import path from 'node:path';
 import fsp from 'node:fs/promises';
 import { config, log } from './config.js';
 import { getProject, createProject, writeProjectFile, nextRevision, appendDecision, projectDir } from './store.js';
-import { rights } from './assets.js';
+import { rights } from './library.js';
 import { styleRead } from './styles.js';
 import { rendererEnvironment } from './renderer.js';
 import { writeZip, readZip, ZIP_LIMITS } from './zip.js';

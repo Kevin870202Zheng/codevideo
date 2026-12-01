@@ -59,7 +59,6 @@ results.push({ name: 'tools/list', ok: true, tools: listed.tools.length });
 const project = await call('project.create', { action: 'create', title: '热泵原理 30 秒', brief: '用中国风水墨讲清楚热泵如何搬运热量。三段：吸热、压缩、放热。', duration: 4, fps: 12, aspect: '16:9', resolution: '720p' }, 'project');
 const id = project.projectId;
 await call('project.get', { action: 'get', projectId: id }, 'project');
-await call('project.get (legacy alias)', { projectId: id }, 'project.get');
 await call('style.recommend', { action: 'recommend', brief: '水墨 国风 科普', topK: 3 }, 'style');
 await call('style.read', { action: 'read', styleId: 'Z1' }, 'style');
 await call('plan.storyboard', { action: 'storyboard', projectId: id, brief: '用中国风水墨讲清楚热泵如何搬运热量。三段：吸热、压缩、放热。' }, 'plan');
@@ -165,9 +164,9 @@ console.log(`OK   version.restore (${restored.restoredFrom} -> ${restored.revisi
 const snap = await call('version.snapshot', { action: 'snapshot', projectId: id }, 'version');
 console.log(`OK   version.snapshot (${snap.files} files, stored ${snap.storedBytes} B)`);
 
-await call('feedback.note (legacy alias)', { projectId: id, note: '水墨风不错，第三镜字幕再大一点', author: 'smoke-test' }, 'feedback.note');
-await call('brand.memory (legacy alias)', { action: 'list' }, 'brand.memory');
-await call('director.taste (legacy alias)', { action: 'list' }, 'director.taste');
+await call('feedback.note', { action: 'note', projectId: id, note: '水墨风不错，第三镜字幕再大一点', author: 'smoke-test' }, 'feedback');
+await call('brand.list', { action: 'list' }, 'brand');
+await call('taste.list', { action: 'list' }, 'taste');
 
 // custom mode on a separate project
 const p2 = await call('project.create', { action: 'create', title: 'custom 模式校验', brief: 'test', duration: 2, fps: 12 }, 'project');
