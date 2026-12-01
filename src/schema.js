@@ -15,7 +15,7 @@ export const specSchema = z.object({
   title: z.string().min(1).optional(),
   brief: z.string().optional(),
   aspect: z.enum(['16:9', '9:16', '1:1', '4:3']).optional(),
-  duration: z.number().min(2).max(120).optional(),
+  duration: z.number().min(2).max(180).optional(),
   fps: z.number().int().min(12).max(60).optional(),
   resolution: z.enum(['720p', '1080p', '4K']).optional(),
   outputFormats: z.array(z.enum(['mp4', 'mov', 'gif', 'webm'])).optional(),

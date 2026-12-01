@@ -13,8 +13,8 @@ export const config = {
   ffprobe: process.env.CODEVIDEO_FFPROBE || '',
   noWorkbench: process.env.CODEVIDEO_SKIP_WORKBENCH === '1',
   viewport: { width: 1920, height: 1080 },
-  maxDuration: 120,
-  maxFrames: 120 * 60
+  maxDuration: 180,
+  maxFrames: 180 * 60
 };
 
 export function findFfmpeg() {
