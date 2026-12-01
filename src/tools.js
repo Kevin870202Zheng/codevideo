@@ -46,6 +46,7 @@ import { readTimeline, editTimeline } from './timeline.js';
 import { checkTextLayout } from './layout.js';
 import { whatIf, applyCodePatches } from './preview-loop.js';
 import { visualizeScore } from './audio-preview.js';
+import { buildOpScene } from './op-scene.js';
 import { addAnnotation, listAnnotations, resolveAnnotation, buildFixCards, updateAnnotation, deleteAnnotation } from './annotations.js';
 import { reproduceRender } from './reproduce.js';
 import { breakdownReference, probeAudio } from './video.js';
@@ -735,13 +736,20 @@ export async function registerTools(server) {
     description: 'Build the scene program. mode=template compiles spec into deterministic code; mode=custom accepts agent-written HTML and validates it.',
     inputSchema: {
       projectId: z.string(),
-      mode: z.enum(['template', 'custom', 'pathtrace']).default('template'),
+      mode: z.enum(['template', 'custom', 'pathtrace', 'op']).default('template'),
       code: z.string().optional().describe('Required for custom mode: full HTML with window.__ready and window.renderAt(t)')
     }
   }, wrap(async ({ projectId, mode = 'template', code }) => {
     const meta = await getProject(projectId);
     const spec = meta.spec;
     let source;
+    if (mode === 'op') {
+      const built = await buildOpScene(projectId);
+      await advanceStage(projectId, 'built');
+      const revision = await nextRevision(projectId, 'scene.build(op)');
+      const stills = await renderStills(projectId, [Number(meta.spec?.duration || 92) * 0.5], { ...previewSize(meta.spec, 640), save: true });
+      return pack(withNext(projectId, { projectId, revision, ...built, stage: 'built' }, imageBlocks(stills)));
+    }
     if (mode === 'pathtrace') {
       spec.renderer = 'webgpu-pathtrace';
       spec.sceneMode = 'pathtrace';
