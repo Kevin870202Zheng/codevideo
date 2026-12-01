@@ -12,6 +12,7 @@ import { compileScore } from './score.js';
 import { isPathtrace, pathtraceConfig, pathtraceFingerprint } from './pathtrace.js';
 import { verifyRender } from './verify.js';
 import { clipKeys, prepareClips } from './clips.js';
+import { probeAudio } from './video.js';
 
 let browser = null;
 let chromeBrowser = null;
@@ -648,6 +649,11 @@ const execFileAsync = promisify(execFile);
 export async function mixTracks(ffmpeg, bedPath, tracks, outPath, duckDb = 8) {
   if (!tracks.length) return bedPath;
   const n = tracks.length;
+  // The sidechain/amix chain can come out a few milliseconds short, which
+  // makes ffmpeg's -shortest truncate the video. Pin the mix to the bed length.
+  const bed = await probeAudio(bedPath).catch(() => null);
+  const bedDur = Number(bed?.durationSec || 0);
+  const tail = bedDur > 0 ? `,apad,atrim=duration=${bedDur}` : '';
   const inputs = ['-i', bedPath];
   const chains = [];
   tracks.forEach((tr, i) => {
@@ -663,7 +669,7 @@ export async function mixTracks(ffmpeg, bedPath, tracks, outPath, duckDb = 8) {
     // sidechaincompress ends with its shortest input; pad the key so the bed keeps its length.
     `[k1]apad[kp]`,
     `[0:a][kp]sidechaincompress=threshold=0.02:ratio=${ratio}:attack=20:release=400[bedd]`,
-    `[bedd][k2]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[out]`
+    `[bedd][k2]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95${tail}[out]`
   ].join(';');
   await execFileAsync(ffmpeg, ['-y', '-v', 'error', ...inputs, '-filter_complex', graph, '-map', '[out]', '-ac', '2', '-ar', '44100', outPath], { maxBuffer: 16 * 1024 * 1024 });
   return outPath;
