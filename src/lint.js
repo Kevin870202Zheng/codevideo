@@ -33,11 +33,8 @@ export async function lintProject(id, { runtime = false } = {}) {
     const scene = await validateScene(id, { runtime });
     for (const e of scene.errors) errors.push({ scope: 'scene', code: e.rule, file: e.file, line: e.line, message: e.message });
     for (const w of scene.warnings) warnings.push({ scope: 'scene', code: w.rule, file: w.file, message: w.message });
-    if (scene.determinism) {
-      warnings.push({
-        scope: 'scene', code: 'DETERMINISM',
-        message: scene.determinism.ok ? `same t produced the same frame (${scene.determinism.t}s)` : 'same t produced different frames'
-      });
+    if (scene.determinism && !scene.determinism.ok) {
+      errors.push({ scope: 'scene', code: 'NONDETERMINISTIC', t: scene.determinism.t, message: `same t produced different frames (${scene.determinism.t}s)` });
     }
   }
 
