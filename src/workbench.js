@@ -181,6 +181,29 @@ export async function startWorkbench() {
         return json(res, { materials: await listSkills({ kind: 'material' }) });
       }
 
+      const audioMatch = p.match(/^\/api\/projects\/([^/]+)\/audio$/);
+      if (audioMatch && req.method === 'GET') {
+        const id = audioMatch[1];
+        const meta = await getProject(id);
+        const rev = meta.revision;
+        const candidates = [
+          [`renders/${rev}/audio.mix.wav`, '成片混音（含人声与素材音）'],
+          [`renders/${rev}/audio.wav`, '成片音轨'],
+          [`renders/${rev}/score_preview.wav`, '配乐预览（未做响度处理）'],
+          [String(meta.spec?.voice?.storedPath || '').replace(/^\/+/, ''), '绑定的人声音轨']
+        ];
+        for (const [rel, label] of candidates) {
+          if (!rel) continue;
+          if (await fileExists(safeJoin(projectDir(id), rel))) {
+            return json(res, {
+              ok: true, available: true, path: rel, revision: rev, label,
+              src: `/api/projects/${id}/file?path=${encodeURIComponent(rel)}`
+            });
+          }
+        }
+        return json(res, { ok: true, available: false, label: '暂无音轨：可先运行 score(preview) 或 render(start)' });
+      }
+
       if (p === '/api/works' && req.method === 'GET') {
         return json(res, { works: await listWorks({ keyword: u.searchParams.get('keyword') || '' }) });
       }

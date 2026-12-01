@@ -180,6 +180,10 @@ button:disabled{opacity:.45;cursor:not-allowed}
 
 /* v0.10 time-pinned annotations */
 .tl-mark{position:absolute;top:0;bottom:0;width:3px;margin-left:-1px;background:#7fd1ff;z-index:4;cursor:pointer;border-radius:2px}
+.tl-mark.audio{background:#f5a623}
+.tl-mark.both{background:linear-gradient(180deg,#7fd1ff 0 50%,#f5a623 50% 100%)}
+.audnotes{margin-top:6px;display:flex;flex-direction:column;gap:4px}
+.anote{font-size:11px;color:#f5c77e;background:#2a2216;border:1px solid #4a3a20;border-radius:7px;padding:4px 9px;width:fit-content;max-width:100%}
 .tl-mark.resolved{opacity:.35}
 .tl-mark.wontfix{background:#777;opacity:.4}
 

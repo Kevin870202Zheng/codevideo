@@ -10,6 +10,7 @@ import { makeId, now } from './util.js';
 const FILE = 'reviews/annotations.json';
 const CARDS = 'reviews/fixcards.json';
 const STATUSES = ['open', 'resolved', 'wontfix'];
+const SCOPES = ['visual', 'audio', 'both'];
 
 function fail(code, message) {
   return Object.assign(new Error(message), { code });
@@ -25,7 +26,7 @@ async function saveAnnotations(projectId, items) {
   await writeProjectFile(projectId, FILE, JSON.stringify({ version: 1, items }, null, 2));
 }
 
-export async function addAnnotation(projectId, { t, text, author = 'reviewer', region = null } = {}) {
+export async function addAnnotation(projectId, { t, text, author = 'reviewer', region = null, scope = 'both' } = {}) {
   const meta = await getProject(projectId);
   const duration = Number(meta.spec?.duration || 15);
   const time = Number(t);
@@ -34,6 +35,7 @@ export async function addAnnotation(projectId, { t, text, author = 'reviewer', r
   }
   const body = String(text || '').trim();
   if (!body || body.length > 500) throw fail('ANNOTATION_TEXT', 'text must be 1-500 characters');
+  if (!SCOPES.includes(scope)) throw fail('ANNOTATION_SCOPE', 'scope must be visual, audio or both');
 
   const { ids, shots } = materialize(meta.spec || {});
   const shotId = ids.find(id => time >= shots[id].start && time < shots[id].end) || ids[ids.length - 1] || null;
@@ -46,6 +48,7 @@ export async function addAnnotation(projectId, { t, text, author = 'reviewer', r
   }
   const item = {
     id: makeId('an'), t: Math.round(time * 1000) / 1000, shotId, text: body, region: box,
+    scope,
     author: String(author).slice(0, 40), revision: meta.revision,
     status: 'open', resolution: null, createdAt: now(), resolvedAt: null
   };
@@ -103,6 +106,7 @@ export async function buildFixCards(projectId) {
     t: a.t,
     shotId: a.shotId,
     region: a.region || null,
+    scope: a.scope || 'both',
     instruction: a.text,
     suggestedTools: suggest(a.text),
     mustNotChange: [
@@ -111,7 +115,8 @@ export async function buildFixCards(projectId) {
       'other annotations'
     ],
     validate: [
-      `preview(action:"stills") at t=${a.t}`,
+      ...((a.scope || 'both') !== 'audio' ? [`preview(action:"stills") at t=${a.t}`] : []),
+      ...((a.scope || 'both') !== 'visual' ? ['score(action:"preview") then listen at the noted time', 'qa(action:"report") check lufs and avSync'] : []),
       'verify(action:"lint", runtime:true)',
       'director(action:"scope_diff") against the current revision'
     ],

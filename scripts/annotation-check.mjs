@@ -43,9 +43,22 @@ ok('notes pin to the right shot and do not create a revision');
 await expectCode('note past the end', () => ann.addAnnotation(id, { t: 9, text: 'x' }), 'ANNOTATION_TIME');
 await expectCode('empty note', () => ann.addAnnotation(id, { t: 1, text: '   ' }), 'ANNOTATION_TEXT');
 
+// A note can target the picture, the sound, or both at the same frame.
+const audioNote = await ann.addAnnotation(id, { t: 2.8, text: '这一帧的热水声太早', scope: 'audio' });
+if (audioNote.annotation.scope !== 'audio' || audioNote.annotation.region !== null) fail('audio note scope/region wrong: ' + JSON.stringify(audioNote.annotation));
+const bothNote = await ann.addAnnotation(id, { t: 3.1, text: '这里画面和声音都要改', scope: 'both', region: { x: 0.4, y: 0.6 } });
+if (bothNote.annotation.scope !== 'both' || !bothNote.annotation.region) fail('both-scope note not stored');
+await expectCode('invalid scope', () => ann.addAnnotation(id, { t: 1, text: 'x', scope: 'smell' }), 'ANNOTATION_SCOPE');
+const cards = await ann.buildFixCards(id);
+const ac = cards.cards.find(c => c.annotationId === audioNote.annotation.id);
+const bc = cards.cards.find(c => c.annotationId === bothNote.annotation.id);
+if (!ac || ac.scope !== 'audio' || ac.validate.some(v => v.includes('stills'))) fail('audio fixcard should not require stills: ' + JSON.stringify(ac));
+if (!bc || bc.scope !== 'both' || !bc.validate.some(v => v.includes('stills')) || !bc.validate.some(v => v.includes('score'))) fail('both fixcard missing visual or audio validation');
+ok('scope is stored and fix cards validate picture, sound or both accordingly');
+
 let list = await ann.listAnnotations(id);
-if (list.counts.open !== 2 || list.items.some(a => a.stale)) fail('list counts or staleness wrong: ' + JSON.stringify(list.counts));
-ok('list shows two open notes, none stale');
+if (list.counts.open !== 4 || list.items.some(a => a.stale)) fail('list counts or staleness wrong: ' + JSON.stringify(list.counts));
+ok('list shows four open notes, none stale');
 
 // The project moves on; the notes should be flagged stale, not silently reattached.
 await store.nextRevision(id, 'an edit');
@@ -58,7 +71,7 @@ if (resolved.annotation.status !== 'resolved' || !resolved.annotation.resolution
 await expectCode('resolve unknown note', () => ann.resolveAnnotation(id, 'an_nope', {}), 'ANNOTATION_NOT_FOUND');
 await expectCode('resolve back to open', () => ann.resolveAnnotation(id, second.annotation.id, { status: 'open' }), 'ANNOTATION_STATUS');
 const after = await ann.listAnnotations(id, { status: 'resolved' });
-if (after.items.length !== 1 || after.counts.open !== 1) fail('resolve bookkeeping wrong');
+if (after.items.length !== 1 || after.counts.open !== 3) fail('resolve bookkeeping wrong');
 const decisions = await fsp.readFile(path.join(store.projectDir(id), 'history/decisions.md'), 'utf8');
 if (!decisions.includes('[annotation@') || !decisions.includes('字幕太小')) fail('decisions.md did not record the note');
 ok('resolve records the outcome; invalid transitions refused; decisions.md updated');
@@ -68,7 +81,7 @@ const server = await startWorkbench();
 const base = `http://127.0.0.1:${PORT}/api/projects/${id}/annotations`;
 try {
   const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const created = await post(base, { t: 2.5, text: '从 HTTP 添加' });
+  const created = await post(base, { t: 2.5, text: '从 HTTP 添加', scope: 'visual' });
   const createdJson = await created.json();
   if (created.status !== 200 || createdJson.annotation?.shotId !== 'b') fail('POST annotations failed: ' + created.status);
   const bad = await post(base, { t: 99, text: 'x' });
@@ -78,7 +91,7 @@ try {
   if (res.status !== 404) fail('workbench must not resolve notes; got HTTP ' + res.status);
   await ann.resolveAnnotation(id, createdJson.annotation.id, { status: 'wontfix', resolution: 'agent decided' });
   const got = await (await fetch(base)).json();
-  if (got.items.length !== 3 || got.counts.wontfix !== 1) fail('GET annotations wrong: ' + JSON.stringify(got.counts));
+  if (got.items.length !== 5 || got.counts.wontfix !== 1) fail('GET annotations wrong: ' + JSON.stringify(got.counts));
   ok('workbench: create (200), out-of-range (400), resolve refused (404), list; resolution goes through the agent');
 } finally {
   await new Promise(r => server.close(r));

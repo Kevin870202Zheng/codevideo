@@ -455,7 +455,11 @@ function renderPane(d) {
 let livePlayer = null;
 
 function stopLive() {
-  if (livePlayer) { cancelAnimationFrame(livePlayer.raf); livePlayer = null; }
+  if (livePlayer) {
+    cancelAnimationFrame(livePlayer.raf);
+    if (livePlayer.audio) { try { livePlayer.audio.pause(); } catch {} }
+    livePlayer = null;
+  }
 }
 
 function renderLivePane(d, pane) {
@@ -472,12 +476,18 @@ function renderLivePane(d, pane) {
     <div class="card">
       <h2>实时预览 <span class="badge">${esc(d.project.revision)}</span>
         <span style="color:var(--muted);font-size:12px;font-weight:400">浏览器直接调用场景的 renderAt(t)，不经服务端；拖动和播放都是即时的</span></h2>
-      <div class="notice">这是预览，不是导出。无声（音频只在渲染时合成）；画面与导出使用同一套 renderAt，但正式成片以 render.start 为准。${editable ? '<br>在「在画面上标注」开启后点击画面，可在这一时刻、这一位置写下意见。' : '自定义场景的位置由场景代码决定，这里只能看。'}</div>
+      <div class="notice">这是预览，不是导出。画面与导出使用同一套 renderAt，正式成片以 render.start 为准。声音来自已渲染音轨或配乐预览，优先使用成片混音；配乐预览未做响度处理，音量与成片会有差异。${editable ? '<br>标注可选「画面 / 声音 / 画面+声音」：画面批注钉在坐标上，声音批注在播放条下方显示。' : '自定义场景的位置由场景代码决定，这里只能看。'}</div>
       <div class="live-stage" id="liveStage"><iframe id="liveFrame" src="/api/projects/${current}/scene?v=${encodeURIComponent(d.project.revision)}" title="scene preview"></iframe>
         
         
         
         <div id="liveNotes"></div>
+      </div>
+      <div id="liveAudioNotes" class="audnotes"></div>
+      <div class="row" style="margin-top:8px">
+        <button class="ghost" id="liveAudioBtn">声音：检测中…</button>
+        <audio id="liveAudio" preload="auto"></audio>
+        <span id="liveAudioInfo" style="color:var(--muted);font-size:11px"></span>
       </div>
       <div id="liveErr" style="color:#ff8a8a;font-size:12px;min-height:16px;margin-top:6px"></div>
       <div class="live-bar">
@@ -489,7 +499,12 @@ function renderLivePane(d, pane) {
       </div>
       <div class="row" style="margin-top:8px">
         <button class="ghost" id="liveAnnot">在画面上标注：关</button>
-        <span id="liveAnnotHint" style="color:var(--muted);font-size:12px">开启后点击画面某处，写下这一时刻这一位置的意见</span>
+        <select id="liveScope" style="width:auto;padding:5px 9px;font-size:12px">
+          <option value="both">范围：画面 + 声音</option>
+          <option value="visual">范围：仅画面</option>
+          <option value="audio">范围：仅声音</option>
+        </select>
+        <span id="liveAnnotHint" style="color:var(--muted);font-size:12px">开启后点击画面某处，写下这一时刻的意见</span>
       </div>
       <div class="live-shots">${shots.map(id => `<span class="pill" data-shot="${esc(id)}">${esc(id)}</span>`).join('')}</div>
     </div>`;
@@ -503,6 +518,35 @@ function renderLivePane(d, pane) {
   const notesBox = pane.querySelector('#liveNotes');
   const annotBtn = pane.querySelector('#liveAnnot');
   const player = { t: 0, playing: false, raf: 0, last: 0, ready: false, annotMode: false };
+  const audioEl = pane.querySelector('#liveAudio');
+  const audioBtn = pane.querySelector('#liveAudioBtn');
+  const audioInfo = pane.querySelector('#liveAudioInfo');
+  const audioNotesBox = pane.querySelector('#liveAudioNotes');
+  const scopeSel = pane.querySelector('#liveScope');
+  player.audio = audioEl;
+  let audioReady = false;
+  api(`/api/projects/${current}/audio`).then(r => {
+    if (!r.available) {
+      audioBtn.textContent = '声音：无音轨';
+      audioInfo.textContent = r.label || '';
+      return;
+    }
+    audioEl.src = r.src;
+    audioEl.loop = true;
+    audioReady = true;
+    audioBtn.textContent = '声音：开（点击静音）';
+    audioInfo.textContent = r.label;
+    audioBtn.onclick = () => {
+      audioEl.muted = !audioEl.muted;
+      audioBtn.textContent = audioEl.muted ? '声音：已静音（点击开启）' : '声音：开（点击静音）';
+    };
+  }).catch(e => { audioBtn.textContent = '声音：读取失败'; audioInfo.textContent = e.message; });
+  const seekAudio = (t, force) => {
+    if (!audioReady) return;
+    try {
+      if (force || Math.abs(audioEl.currentTime - t) > 0.3) audioEl.currentTime = Math.max(0, Math.min(t, audioEl.duration || t));
+    } catch {}
+  };
   livePlayer = player;
   let notes = [];
   api(`/api/projects/${current}/annotations`).then(r => { notes = r.items || []; draw(player.t); }).catch(() => {});
@@ -523,8 +567,11 @@ function renderLivePane(d, pane) {
     const shot = shotAt(player.t);
     pane.querySelectorAll('.live-shots .pill').forEach(el => el.classList.toggle('ok', el.dataset.shot === shot));
     notesBox.innerHTML = notes
-      .filter(a => a.region && Math.abs(a.t - player.t) <= 0.6)
+      .filter(a => a.region && a.scope !== 'audio' && Math.abs(a.t - player.t) <= 0.6)
       .map(a => `<div class="live-note" title="${esc(a.text)}" style="left:${a.region.x * 100}%;top:${a.region.y * 100}%"></div>`).join('');
+    audioNotesBox.innerHTML = notes
+      .filter(a => a.scope !== 'visual' && Math.abs(a.t - player.t) <= 0.6)
+      .map(a => `<div class="anote">♪ ${a.t.toFixed(2)}s · ${esc(a.scope === 'audio' ? '声音' : '画面+声音')} · ${esc(a.text)}</div>`).join('');
     try {
       const w = frame.contentWindow;
       if (!w || !w.renderAt) return;
@@ -555,12 +602,16 @@ function renderLivePane(d, pane) {
     if (!player.annotMode) return;
     const box = stage.getBoundingClientRect();
     const pos = { x: Math.round(clamp01((ev.clientX - box.left) / box.width) * 1000) / 1000, y: Math.round(clamp01((ev.clientY - box.top) / box.height) * 1000) / 1000 };
-    const text = window.prompt(`在 ${player.t.toFixed(2)} s、画面位置 (${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) 写下意见`, '');
+    const scope = scopeSel.value;
+    const where = scope === 'audio' ? '这一时刻的声音' : `画面位置 (${pos.x.toFixed(2)}, ${pos.y.toFixed(2)})`;
+    const text = window.prompt(`在 ${player.t.toFixed(2)} s、${where}写下意见（范围：${scope === 'both' ? '画面+声音' : scope === 'audio' ? '仅声音' : '仅画面'}）`, '');
     if (!text || !text.trim()) return;
     try {
-      const r = await api(`/api/projects/${current}/annotations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t: player.t, text: text.trim(), region: pos }) });
-      if (r.ok === false) toast(r.message); else toast(`批注已记录 @ ${r.annotation.t.toFixed(2)} s`);
-      await loadAll();
+      const r = await api(`/api/projects/${current}/annotations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t: player.t, text: text.trim(), region: scope === 'audio' ? null : pos, scope }) });
+      if (r.ok === false) toast(r.message); else toast(`批注已记录 @ ${r.annotation.t.toFixed(2)} s · ${scope === 'audio' ? '声音' : scope === 'visual' ? '画面' : '画面+声音'}`);
+      const fresh = await api(`/api/projects/${current}/annotations`);
+      notes = fresh.items || [];
+      draw(player.t);
     } catch (e) { toast(e.message); }
   });
   annotBtn.onclick = () => {
@@ -578,9 +629,10 @@ function renderLivePane(d, pane) {
       let next = player.t + dt;
       if (next >= dur) {
         if (pane.querySelector('#liveLoop').checked) next = next % dur;
-        else { next = dur; player.playing = false; playBtn.textContent = '播放'; }
+        else { next = dur; player.playing = false; playBtn.textContent = '播放'; if (audioReady) audioEl.pause(); }
       }
       draw(next);
+      seekAudio(player.t, false);
     }
     player.last = now;
     player.raf = requestAnimationFrame(tick);
@@ -592,8 +644,18 @@ function renderLivePane(d, pane) {
     if (player.playing && player.t >= dur) draw(0);
     player.last = 0;
     playBtn.textContent = player.playing ? '暂停' : '播放';
+    if (player.playing) { seekAudio(player.t, true); if (audioReady) audioEl.play().catch(() => {}); }
+    else if (audioReady) audioEl.pause();
   };
-  scrub.oninput = () => { player.playing = false; playBtn.textContent = '播放'; draw(Number(scrub.value)); };
+  scrub.oninput = () => {
+    player.playing = false; playBtn.textContent = '播放';
+    if (audioReady) audioEl.pause();
+    const t = Number(scrub.value);
+    draw(t); seekAudio(t, true);
+  };
+  const loopEl = pane.querySelector('#liveLoop');
+  const syncLoop = () => { if (audioReady) audioEl.loop = loopEl.checked; };
+  loopEl.onchange = syncLoop;
   pane.querySelector('#liveStep').onclick = () => { player.playing = false; playBtn.textContent = '播放'; draw(player.t + 1 / 12); };
 }
 
@@ -642,7 +704,7 @@ async function renderTimelinePane(d, pane) {
       <div class="tl-track" id="tlTrack">
         ${shots.map(s => `<div class="tl-shot ${s.id === tlSelected ? 'sel' : ''}" data-id="${esc(s.id)}" style="left:${pct(s.start)}%;width:${pct(s.end) - pct(s.start)}%"><span>${esc(s.id)} · ${s.duration}s</span></div>`).join('')}
         
-        ${an.items.map(a => `<div class="tl-mark ${esc(a.status)}" data-t="${a.t}" title="${esc(a.text)}" style="left:${pct(a.t)}%"></div>`).join('')}
+        ${an.items.map(a => `<div class="tl-mark ${esc(a.status)} ${esc(a.scope || 'both')}" data-t="${a.t}" title="${esc(a.scope || 'both')} · ${esc(a.text)}" style="left:${pct(a.t)}%"></div>`).join('')}
         <div class="tl-playhead" id="tlHead" style="left:0%"></div>
       </div>
       <div class="tl-scale"><span>0s</span><span>${tl.duration}s</span></div>

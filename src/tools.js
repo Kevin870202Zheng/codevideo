@@ -866,7 +866,11 @@ export async function registerTools(server) {
 
   defineTool('feedback.annotate', {
     description: 'Pin a review note to a time in the video. Stored with the shot it falls in and the revision it was written against. Does not create a revision.',
-    inputSchema: { projectId: z.string(), t: z.number(), text: z.string(), author: z.string().optional(), region: z.object({ x: z.number(), y: z.number() }).optional().describe('point in the frame, 0..1') }
+    inputSchema: {
+      projectId: z.string(), t: z.number(), text: z.string(), author: z.string().optional(),
+      region: z.object({ x: z.number(), y: z.number() }).optional().describe('point in the frame, 0..1'),
+      scope: z.enum(['visual', 'audio', 'both']).optional().describe('does the note concern the picture, the sound, or both? defaults to both')
+    }
   }, wrap(async (a) => pack(withNext(a.projectId, await addAnnotation(a.projectId, a)))));
 
   defineTool('feedback.annotations', {
@@ -1858,7 +1862,7 @@ function facetCounts(items, values) {
     try { cards = JSON.parse(await readProjectFile(projectId, 'reviews/fixcards.json')); } catch { cards = null; }
     const review = {
       projectId, revision: open.revision, open: open.items.length, counts: open.counts, cursor: open.cursor,
-      notes: open.items.map(a => ({ id: a.id, t: a.t, shotId: a.shotId, region: a.region, text: a.text, stale: a.stale })),
+      notes: open.items.map(a => ({ id: a.id, t: a.t, shotId: a.shotId, region: a.region, scope: a.scope || 'both', text: a.text, stale: a.stale })),
       fixCards: cards?.cards || [],
       next: open.items.length ? 'Call the apply-review prompt, or work through the notes: smallest change per note, respect mustNotChange, render, verify.reproduce, then feedback(action:"resolve").' : 'No open notes.'
     };
@@ -1912,8 +1916,8 @@ function facetCounts(items, values) {
     argsSchema: { projectId: z.string() }
   }, async ({ projectId }) => ({
     messages: [{ role: 'user', content: { type: 'text', text: [
-      `Read video://projects/${projectId}/review. The notes come from a human who watched the picture and pointed at a time and a place.`,
-      'For each open note: (1) read the shot at its time and region; (2) choose the smallest change that answers it (spec.captions, spec(timeline) for timing/transition/layout/shape/camera, look.set, scene.patch as a last resort); (3) respect every item in its fix card mustNotChange; (4) do not change things the note did not ask for.',
+      `Read video://projects/${projectId}/review. The notes come from a human who watched and listened. Each note has a scope: visual, audio, or both.`,
+      'For each open note: (1) check its scope; (2) for visual/both read the shot at its time and region, for audio/both listen to the sound at that time via score.preview or the rendered audio; (3) choose the smallest change that answers it (spec.captions, spec(timeline) for timing/transition/layout/shape/camera, look.set, scene.patch as a last resort); (3) respect every item in its fix card mustNotChange; (4) do not change things the note did not ask for.',
       'Then: scene.build if the scene changed, render.start, qa.report, verify.lint runtime, verify.reproduce, and preview.stills at the noted times.',
       'Finally resolve each note with feedback(action:"resolve", id, status:"resolved", resolution:"<what you changed and why>"). Do not ask the human to edit the project; they only review.'
     ].join('\n') } }]
