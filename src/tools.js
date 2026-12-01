@@ -1741,12 +1741,35 @@ export async function registerTools(server) {
     return { contents: [{ uri: uri.href, mimeType: 'text/markdown', text: st.promptTemplate + '\n\n---\nlicense: ' + st.license + '\nupstream: ' + st.upstream }] };
   });
 
+function facetCounts(items, values) {
+  const m = new Map();
+  for (const it of items) {
+    for (const v of new Set(values(it) || [])) {
+      if (v == null || v === '') continue;
+      const k = String(v);
+      m.set(k, (m.get(k) || 0) + 1);
+    }
+  }
+  return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([value, count]) => ({ value, count }));
+}
+
   srv.registerResource('skill-index', 'video://skills', {
     title: 'First layer: promoted skills across all seven kinds', mimeType: 'application/json'
-  }, async () => ({ contents: [{
-    uri: 'video://skills', mimeType: 'application/json',
-    text: JSON.stringify({ skills: await listSkills({ limit: 200 }) }, null, 2)
-  }] }));
+  }, async () => {
+    const skills = await listSkills({ limit: 200 });
+    return { contents: [{
+      uri: 'video://skills', mimeType: 'application/json',
+      text: JSON.stringify({
+        skills,
+        facets: {
+          kind: facetCounts(skills, s => [s.kind]),
+          status: facetCounts(skills, s => [s.status]),
+          tags: facetCounts(skills, s => s.tags).slice(0, 24)
+        }
+      }, null, 2)
+    }] };
+  });
 
   srv.registerResource('skill-detail', new ResourceTemplate('video://skills/{skillId}', { list: undefined }), {
     title: 'One full skill record with evidence', mimeType: 'application/json'
@@ -1757,10 +1780,21 @@ export async function registerTools(server) {
 
   srv.registerResource('library-index', 'video://library', {
     title: 'Second layer: reusable asset library with taxonomy', mimeType: 'application/json'
-  }, async () => ({ contents: [{
-    uri: 'video://library', mimeType: 'application/json',
-    text: JSON.stringify({ assets: await listAssets({}) }, null, 2)
-  }] }));
+  }, async () => {
+    const assets = await listAssets({});
+    return { contents: [{
+      uri: 'video://library', mimeType: 'application/json',
+      text: JSON.stringify({
+        assets,
+        facets: {
+          media: facetCounts(assets, a => [a.taxonomy?.media || a.kind]),
+          purpose: facetCounts(assets, a => a.taxonomy?.purpose),
+          quality: facetCounts(assets, a => [a.taxonomy?.quality || 'draft']),
+          rights: facetCounts(assets, a => [a.usageRights?.tier || 'unknown'])
+        }
+      }, null, 2)
+    }] };
+  });
 
   srv.registerResource('library-detail', new ResourceTemplate('video://library/{assetId}', { list: undefined }), {
     title: 'One asset record with taxonomy, provenance, code and usage', mimeType: 'application/json'

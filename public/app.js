@@ -93,32 +93,115 @@ function projectCards() {
   }).join('');
 }
 
+const SKILL_DIMS = [['kind', '类别'], ['status', '状态'], ['tag', '标签']];
+const LIB_DIMS = [['media', '媒体'], ['purpose', '用途'], ['quality', '质量'], ['rights', '许可']];
+let skillSel = {}, libSel = {}, skillQuery = '', libQuery = '';
+
+// Facets are derived from what is actually in each library, with real counts.
+function countValues(items, values) {
+  const m = new Map();
+  for (const it of items) {
+    for (const v of new Set(values(it))) {
+      if (v == null || v === '') continue;
+      const k = String(v);
+      m.set(k, (m.get(k) || 0) + 1);
+    }
+  }
+  return [...m].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]));
+}
+function skillVals(s, dim) {
+  return dim === 'tag' ? (s.tags || []) : [s[dim]];
+}
+function assetVals(a, dim) {
+  const tx = a.taxonomy || {};
+  if (dim === 'purpose') return tx.purpose || [];
+  if (dim === 'quality') return [tx.quality || 'draft'];
+  if (dim === 'rights') return [a.usageRights?.tier || 'unknown'];
+  return [tx.media || a.kind];
+}
+function filteredSkills() {
+  const q = skillQuery.trim().toLowerCase();
+  return skillsCache.filter(s => {
+    if (skillSel.kind && s.kind !== skillSel.kind) return false;
+    if (skillSel.status && s.status !== skillSel.status) return false;
+    if (skillSel.tag && !(s.tags || []).includes(skillSel.tag)) return false;
+    return !q || `${s.id} ${s.name} ${s.intent} ${(s.tags || []).join(' ')}`.toLowerCase().includes(q);
+  });
+}
+function filteredAssets() {
+  const q = libQuery.trim().toLowerCase();
+  return libraryCache.filter(a => {
+    const tx = a.taxonomy || {};
+    if (libSel.media && (tx.media || a.kind) !== libSel.media) return false;
+    if (libSel.purpose && !(tx.purpose || []).includes(libSel.purpose)) return false;
+    if (libSel.quality && (tx.quality || 'draft') !== libSel.quality) return false;
+    if (libSel.rights && (a.usageRights?.tier || 'unknown') !== libSel.rights) return false;
+    return !q || `${a.id} ${a.name} ${a.license} ${a.author} ${a.source} ${(tx.purpose || []).join(' ')}`.toLowerCase().includes(q);
+  });
+}
+function filterBar(group, dims, items, vals, sel, query, placeholder) {
+  const rows = dims.map(([dim, label]) => {
+    const list = countValues(items, it => vals(it, dim)).slice(0, dim === 'tag' ? 14 : 24);
+    if (!list.length) return '';
+    return `<div class="frow"><span class="flabel">${label}</span>${list.map(([v, n]) =>
+      `<button class="fchip ${sel[dim] === v ? 'active' : ''}" data-fgroup="${group}" data-fdim="${dim}" data-fv="${esc(v)}">${esc(v)} <b>${n}</b></button>`
+    ).join('')}</div>`;
+  }).join('');
+  return `<div class="filterbar">
+    <div class="fsearchrow"><input class="search" data-fsearch="${group}" placeholder="${placeholder}" value="${esc(query)}"><button class="ghost fclear" data-fclear="${group}">清除筛选</button></div>
+    <div class="frows">${rows}</div></div>`;
+}
+function resultMeta(shown, total) {
+  return `<div class="result-meta">显示 <b>${shown}</b> / 共 ${total} 条 · 点分类筛选，再点一次取消</div>`;
+}
+function skillCards(list) {
+  if (!list.length) return '<div class="empty" style="margin-top:20px">没有符合条件的技能</div>';
+  return `<div class="cards">${list.map(s => `<div class="pcard">
+    <div class="meta"><div class="ttl">${esc(s.name)} <span class="pill">${esc(s.kind)}</span> <span class="pill ${s.status === 'promoted' ? 'ok' : ''}">${esc(s.status)}</span></div>
+      <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(s.intent)}</div>
+      <div style="font-size:11px;color:var(--dim);margin-top:8px">标签：${esc((s.tags || []).join(' / ') || '—')}</div>
+      <div style="font-size:11px;color:var(--dim);margin-top:4px">检查：${esc((s.checks || []).join('；'))}</div>
+      <div class="line"><span>${esc(s.id)} · ${s.uses || 0} 次使用 · ${esc(s.revision)}</span>
+        <button class="ghost flag-skill" data-id="${esc(s.id)}" style="margin-left:auto;padding:5px 10px;font-size:11px">标记下架</button></div>
+    </div></div>`).join('')}</div>`;
+}
+function assetCards(list) {
+  if (!list.length) return '<div class="empty" style="margin-top:20px">没有符合条件的素材</div>';
+  return `<div class="cards">${list.map(a => {
+    const tx = a.taxonomy || {};
+    return `<div class="pcard"><div class="meta"><div class="ttl">${esc(a.name)} <span class="pill">${esc(tx.media || a.kind)}</span> <span class="pill">${esc(tx.quality || 'draft')}</span> <span class="pill">${esc(a.usageRights?.tier || 'unknown')}</span></div>
+      <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(a.license)} · ${esc(a.author)} · ${(tx.purpose || []).map(x => esc(x)).join(' / ') || '未分类'}</div>
+      <div style="font-size:11px;color:var(--dim);margin-top:8px">${esc(a.source)} · ${esc(a.sha256.slice(0, 12))}${a.code ? ' · 含 ' + esc(a.code.format || '代码') : ''}</div>
+      <div class="line"><span>${esc(a.id)} · ${a.usage?.count || 0} 次复用 · ${esc(a.revision)}</span>
+        <button class="ghost flag-asset" data-id="${esc(a.id)}" style="margin-left:auto;padding:5px 10px;font-size:11px">标记下架</button></div>
+    </div></div>`;
+  }).join('')}</div>`;
+}
 function renderSkills() {
   if (!skillsCache.length) return '<div class="empty" style="margin-top:30px">正在加载技能库…</div>';
-  const kinds = [...new Set(skillsCache.map(s => s.kind))];
-  return `<div class="gallery-head"><div><h1 style="font-size:18px">技能库（第一层）</h1><div class="sub">七类方法论共用一套记录 · 草稿 → 验证 → 正式 · 由智能体在业务中沉淀，这里只读</div></div>
-    <div class="cats">${kinds.map(k => `<span class="pill">${esc(k)}</span>`).join('')}</div></div>
-    <div class="cards">${skillsCache.map(s => `<div class="pcard">
-      <div class="meta"><div class="ttl">${esc(s.name)} <span class="pill">${esc(s.kind)}</span> <span class="pill ${s.status === 'promoted' ? 'ok' : ''}">${esc(s.status)}</span></div>
-        <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(s.intent)}</div>
-        <div style="font-size:11px;color:var(--dim);margin-top:8px">检查：${esc((s.checks || []).join('；'))}</div>
-        <div class="line"><span>${esc(s.id)} · ${s.uses || 0} 次使用 · ${esc(s.revision)}</span>
-          ${s.status !== 'deprecated' ? `<button class="ghost flag-skill" data-id="${esc(s.id)}" style="margin-left:auto;padding:5px 10px;font-size:11px">标记下架</button>` : ''}</div>
-      </div></div>`).join('')}</div>`;
+  const list = filteredSkills();
+  return `<div class="gallery-head"><div><h1 style="font-size:18px">技能库（第一层）</h1><div class="sub">七类方法论共用一套记录 · 分类从当前库实际内容生成 · 这里只读</div></div></div>
+    ${filterBar('skill', SKILL_DIMS, skillsCache, skillVals, skillSel, skillQuery, '搜索名称 / 意图 / 标签…')}
+    ${resultMeta(list.length, skillsCache.length)}<div id="results">${skillCards(list)}</div>`;
 }
-
 function renderLibrary() {
   if (!libraryCache.length) return '<div class="empty" style="margin-top:30px">素材库为空。让智能体用 library.derive 把项目产物沉淀进来。</div>';
-  return `<div class="gallery-head"><div><h1 style="font-size:18px">素材库（第二层）</h1><div class="sub">按媒体类型 / 用途 / 质量级分类 · 含可复用代码 · 由智能体沉淀，这里只读</div></div></div>
-    <div class="cards">${libraryCache.map(a => {
-      const tx = a.taxonomy || {};
-      return `<div class="pcard"><div class="meta"><div class="ttl">${esc(a.name)} <span class="pill">${esc(tx.media || a.kind)}</span> <span class="pill">${esc(tx.quality || 'draft')}</span></div>
-        <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(a.license)} · ${esc(a.author)} · ${(tx.purpose || []).map(p => esc(p)).join(' / ') || '未分类'}</div>
-        <div style="font-size:11px;color:var(--dim);margin-top:8px">${esc(a.source)} · ${esc(a.sha256.slice(0, 12))}${a.code ? ' · 含代码片段' : ''}</div>
-        <div class="line"><span>${esc(a.id)} · ${a.usage?.count || 0} 次复用 · ${esc(a.revision)}</span>
-          <button class="ghost flag-asset" data-id="${esc(a.id)}" style="margin-left:auto;padding:5px 10px;font-size:11px">标记下架</button></div>
-      </div></div>`;
-    }).join('')}</div>`;
+  const list = filteredAssets();
+  return `<div class="gallery-head"><div><h1 style="font-size:18px">素材库（第二层）</h1><div class="sub">按媒体 / 用途 / 质量 / 许可筛选 · 分类从当前库实际内容生成 · 这里只读</div></div></div>
+    ${filterBar('lib', LIB_DIMS, libraryCache, assetVals, libSel, libQuery, '搜索名称 / 来源 / 许可…')}
+    ${resultMeta(list.length, libraryCache.length)}<div id="results">${assetCards(list)}</div>`;
+}
+function refreshResults() {
+  const box = document.getElementById('results');
+  if (!box) return;
+  const list = homeMode === 'skills' ? filteredSkills() : filteredAssets();
+  box.innerHTML = homeMode === 'skills' ? skillCards(list) : assetCards(list);
+  const meta = document.querySelector('.result-meta');
+  if (meta) meta.innerHTML = `显示 <b>${list.length}</b> / 共 ${homeMode === 'skills' ? skillsCache.length : libraryCache.length} 条 · 点分类筛选，再点一次取消`;
+  const sel = homeMode === 'skills' ? skillSel : libSel;
+  main.querySelectorAll('.fchip').forEach(c => {
+    c.classList.toggle('active', sel[c.dataset.fdim] === c.dataset.fv);
+  });
 }
 
 function renderHome() {
@@ -152,6 +235,10 @@ function renderHome() {
     $('#cards').innerHTML = projectCards();
     $('#cards').querySelectorAll('.pcard').forEach(c => c.onclick = () => { current = c.dataset.id; tab = 'overview'; loadAll(); });
   };
+  main.querySelectorAll('[data-fsearch]').forEach(inp => inp.oninput = () => {
+    if (inp.dataset.fsearch === 'skill') skillQuery = inp.value; else libQuery = inp.value;
+    refreshResults();
+  });
   main.querySelectorAll('.pcard[data-id]').forEach(c => c.onclick = () => { current = c.dataset.id; tab = 'overview'; loadAll(); });
   main.querySelectorAll('.quick .chip').forEach(c => c.onclick = () => { $('#briefBox').value = c.dataset.q; $('#briefBox').focus(); });
   main.querySelectorAll('.tool').forEach(c => c.onclick = () => { copy(c.dataset.p); toast('已复制提示词到剪贴板'); });
@@ -639,6 +726,19 @@ loadSkills().catch(() => {});
 loadLibrary().catch(() => {});
 
 main.addEventListener('click', async ev => {
+  const chip = ev.target.closest('[data-fdim]');
+  if (chip) {
+    const sel = chip.dataset.fgroup === 'skill' ? skillSel : libSel;
+    sel[chip.dataset.fdim] = sel[chip.dataset.fdim] === chip.dataset.fv ? '' : chip.dataset.fv;
+    refreshResults();
+    return;
+  }
+  const clr = ev.target.closest('[data-fclear]');
+  if (clr) {
+    if (clr.dataset.fclear === 'skill') { skillSel = {}; skillQuery = ''; } else { libSel = {}; libQuery = ''; }
+    renderHome();
+    return;
+  }
   const sb = ev.target.closest('.flag-skill');
   if (sb) {
     if (!confirm('标记下架这条技能？记录会保留，但不再推荐。')) return;

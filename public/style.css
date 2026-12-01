@@ -73,6 +73,20 @@ main{flex:1;padding:26px 34px 60px;overflow:auto;min-width:0;
 .cats button{background:none;border:0;color:var(--muted);padding:7px 13px;border-radius:9px;cursor:pointer;font-size:13px}
 .cats button.active{background:#242a36;color:#fff}
 .search{width:230px}
+.filterbar{margin:12px 0 10px;padding:14px 16px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.fsearchrow{display:flex;gap:10px;align-items:center;margin-bottom:10px}
+.fsearchrow .search{flex:1;width:auto}
+.fclear{padding:7px 12px;font-size:12px}
+.frows{display:flex;flex-direction:column;gap:6px}
+.frow{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.flabel{width:42px;flex:0 0 42px;color:var(--muted);font-size:11px}
+.fchip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:8px;background:#262b36;border:1px solid #323949;color:#c8cede;font-size:11px;cursor:pointer}
+.fchip:hover{border-color:#4a7fc0}
+.fchip.active{background:#1c2b42;border-color:#3d7fd6;color:#bcdcff}
+.fchip b{font-weight:600;color:var(--dim);font-size:10px}
+.fchip.active b{color:#7fc7ff}
+.result-meta{color:var(--muted);font-size:11px;margin:10px 2px 12px}
+.result-meta b{color:#7fc7ff}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(275px,1fr));gap:16px}
 .pcard{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;cursor:pointer;transition:.18s}
 .pcard:hover{transform:translateY(-3px);border-color:#3d7fd6;box-shadow:0 14px 30px rgba(0,0,0,.28)}
