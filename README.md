@@ -2,7 +2,17 @@
 
 **面向智能体的代码视频生产后端（MVP）**：智能体写创意与代码，本产品提供风格资产、确定性渲染、自动验收与版本化精修。
 
-> 本产品**不生成视频**，也不内置任何模型。它把智能体写出的场景代码逐帧渲染成 MP4，并让智能体能"看见"自己的输出、自动检查、局部重渲。
+> 本产品**不生成视频**，也不内置任何模型，也不内置任何智能体。它把智能体写出的场景代码逐帧渲染成 MP4，并让智能体能"看见"自己的输出、自动检查、局部重渲。
+>
+> **主要使用者是智能体**（Claude Code、Codex、WorkBuddy 等，通过 MCP 调用）。
+
+## 人机分工
+
+- **人**：与智能体沟通需求、规划方向；在工作台里**对成片的局部画面**点评、提修改意见（指着某个时刻、某个位置写下意见）；最后批准交付。
+- **智能体**：制定计划、编写场景与参数、执行所有修改，并用 MCP 工具渲染、检查、复验、回写处理结果。
+- **工作台（审片台）**：只读地查看项目、预览、播放；画面上的批注与交付批准是它的全部写入。规格源码、时间轴、计划、工作流与素材都是只读展示，修改由智能体完成。
+
+人提的意见以「待处理批注」的形式进入项目：智能体读取 `video://projects/{id}/review` 资源（或使用 `apply-review` 提示词），逐条做最小改动，再用 `feedback(action:"resolve")` 回写处理结果。
 
 研究文档：[代码生成视频-调研综述.md](./代码生成视频-调研综述.md) · [MVP产品规划.md](./MVP产品规划.md) · [技术路径可行性研究-创意方法层.md](./技术路径可行性研究-创意方法层.md) · [场景测试-雨夜十字路口.md](./场景测试-雨夜十字路口.md)（写实人物提示词压力测试与问题清单）· [技术调研-照片级写实路径.md](./技术调研-照片级写实路径.md)（从程序化几何到照片级写实的技术路线调研）· [场景测试-路径追踪M2.md](./场景测试-路径追踪M2.md)（WebGPU/OIDN 后端验收与问题清单）· [场景测试-雨夜路口M3.md](./场景测试-雨夜路口M3.md)（雨夜场景路径追踪重建与材质边界）· [场景测试-雨夜撑伞女人-原创致敬.md](./场景测试-雨夜撑伞女人-原创致敬.md)（受限许可参考素材的处理与原创致敬工作流）· [场景测试-CC0在线资产接入.md](./场景测试-CC0在线资产接入.md)（智能体自主寻找 CC0 资产并接入渲染的链路）· [场景测试-glTF人物通道.md](./场景测试-glTF人物通道.md)（外部 3D 人物经 GLTFLoader 进入路径追踪场景）· [场景测试-方案B动态场景.md](./场景测试-方案B动态场景.md)（Three.js 全场景同步、骨骼动画与手持道具）· [版本-v0.5-收敛.md](./版本-v0.5-收敛.md)（域工具、写入守卫与主链/实验分界）。
 
@@ -62,6 +72,8 @@ npm run smoke
 
 启动后打开 **http://127.0.0.1:4317** 查看项目、预览帧、看 QA、批准导出。
 
+工作台是审片台（见上文「人机分工」）：项目列表、播放与预览、画面批注、批准交付为人可操作的部分，其余只读。
+
 工作台 UI 参考 [即梦 AI](https://jimeng.jianying.com/ai-tool/home) 的视觉语言重构：深色近黑底、顶部渐变横幅、图标侧栏、居中创作框 + 快捷 chips + 项目卡片瀑布流；详情页保留分镜 / 规格 / QA / 导演审阅 / 决策记录全部能力，仅做了卡片化与状态徽章化。仅为风格借鉴，未使用其任何素材或代码。
 
 ## 工具一览
@@ -114,8 +126,8 @@ npm run smoke
 - 成功写入返回 `applied:true`；参数校验失败、revision 冲突返回 `applied:false`；处理中途失败返回 `applied:"unknown"`（可能已部分写入，需重新 `project.get` 确认）。
 - 幂等缓存存放在项目目录 `history/requests/<requestId>.json`，不缓存帧预览图。
 
-MCP Resources：`video://styles`、`video://styles/{id}`、`video://projects/{id}/spec`、`video://projects/{id}/qa`、`video://director/rubric`、`video://director/ai-tells`、`video://director/benchmarks`。
-MCP Prompts：`brief-to-spec`、`review-qa`。
+MCP Resources：`video://styles`、`video://styles/{id}`、`video://projects/{id}/spec`、`video://projects/{id}/qa`、`video://projects/{id}/review`（人提的待处理批注与修复卡）、`video://director/rubric`、`video://director/ai-tells`、`video://director/benchmarks`。
+MCP Prompts：`brief-to-spec`、`review-qa`、`apply-review`（逐条处理人的批注并回写）。
 
 ## 推荐调用顺序
 
@@ -216,7 +228,7 @@ Rubric 来自三份 MIT 项目，已 vendored 到 `vendor/director-skills/` 并�
 
 ## 工作流层（P2）
 
-工作流是一组有序步骤，每步调用现有工具；`${input}` 占位符在运行时注入。`workflow.run` 返回 `jobId` 后立即在后台执行，状态与每步输出持久化到 `_workflowJobs/`，重启不丢。内置模板：`product-launch-v2`、`explainer-v2`、`social-cutdown-v2`。工作流在 `human.gate` 处暂停，用 `workflow.resume` 继续；发布后的工作流进入 `_workflowLibrary.json`，可跨项目复用。工作台「工作流」页可填片名/brief 直接运行并轮询状态。
+工作流是一组有序步骤，每步调用现有工具；`${input}` 占位符在运行时注入。工作流由智能体通过 MCP 调用；工作台的工作流页只读展示。`workflow.run` 返回 `jobId` 后立即在后台执行，状态与每步输出持久化到 `_workflowJobs/`，重启不丢。内置模板：`product-launch-v2`、`explainer-v2`、`social-cutdown-v2`。工作流在 `human.gate` 处暂停，用 `workflow.resume` 继续；发布后的工作流进入 `_workflowLibrary.json`，可跨项目复用。工作台「工作流」页可填片名/brief 直接运行并轮询状态。
 
 ## 材质层（M1）
 
@@ -249,7 +261,7 @@ v0.5 起明确区分两条渲染路线：
 
 ## 意图规划层（P3）
 
-`plan.propose` 把 brief 编译成创作计划：三个候选结构、一个选定结构、benchmark dials、方法绑定、带秒数的时间线、可测检查项、预算和两个人工闸门。计划保存在项目的 `plan/` 目录。工作台「创作计划」页可生成计划、查看三结构与检查项，并签发计划批准 token；智能体用 `plan.apply(projectId, planId, approvalToken)` 绑定计划后，再调用 `workflow.run` 执行。导演证据包也会把计划的检查项带上，供独立 critic 复核。
+`plan.propose` 把 brief 编译成创作计划：三个候选结构、一个选定结构、benchmark dials、方法绑定、带秒数的时间线、可测检查项、预算和两个人工闸门。计划保存在项目的 `plan/` 目录。工作台「创作计划」页只读展示计划（三结构与检查项）；计划由智能体与人在对话中制定。智能体用 `plan.apply(projectId, planId, approvalToken)` 绑定计划后，再调用 `workflow.run` 执行。导演证据包也会把计划的检查项带上，供独立 critic 复核。
 
 ## 治理与性能（P4）
 

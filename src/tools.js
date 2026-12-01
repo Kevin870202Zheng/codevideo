@@ -1704,6 +1704,23 @@ export async function registerTools(server) {
     return { contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(qa || { error: 'no QA report yet' }, null, 2) }] };
   });
 
+  // The human review queue: notes pinned on the picture, with the fix cards built from them.
+  srv.registerResource('project-review', new ResourceTemplate('video://projects/{projectId}/review', { list: undefined }), {
+    title: 'Open review notes from the human reviewer', mimeType: 'application/json'
+  }, async (uri, vars) => {
+    const projectId = String(vars.projectId);
+    const open = await listAnnotations(projectId, { status: 'open' });
+    let cards = null;
+    try { cards = JSON.parse(await readProjectFile(projectId, 'reviews/fixcards.json')); } catch { cards = null; }
+    const review = {
+      projectId, revision: open.revision, open: open.items.length, counts: open.counts, cursor: open.cursor,
+      notes: open.items.map(a => ({ id: a.id, t: a.t, shotId: a.shotId, region: a.region, text: a.text, stale: a.stale })),
+      fixCards: cards?.cards || [],
+      next: open.items.length ? 'Call the apply-review prompt, or work through the notes: smallest change per note, respect mustNotChange, render, verify.reproduce, then feedback(action:"resolve").' : 'No open notes.'
+    };
+    return { contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(review, null, 2) }] };
+  });
+
   // ---- Prompts ----
   srv.registerPrompt('brief-to-spec', {
     description: 'Turn a user brief into a structured plan for this MCP toolchain',
@@ -1716,6 +1733,18 @@ export async function registerTools(server) {
       'Workflow: style.recommend -> style.read -> plan.storyboard -> (get human confirmation on shots and three angles) -> scene.build -> preview.stills -> render.estimate -> (get human confirmation) -> render.start -> render.status -> qa.report -> spec.set/scene.patch for revisions -> deliver.export with human approvalToken.',
       'Taste rules: first pick a concrete reference style; learn rhythm and palette without copying content; generate three narration angles; align cuts to BPM; make transitions grow out of the previous shot; product demos must use the real logo/screenshots/brand color; look at preview images before approving.',
       'Return a short plan: chosen style id, 3-6 shots with timings, audio choice, and which fields you expect to tweak after seeing preview frames.'
+    ].join('\n') } }]
+  }));
+
+  srv.registerPrompt('apply-review', {
+    description: 'Apply the human reviewer notes on a project: smallest change per note, then render, check and resolve',
+    argsSchema: { projectId: z.string() }
+  }, async ({ projectId }) => ({
+    messages: [{ role: 'user', content: { type: 'text', text: [
+      `Read video://projects/${projectId}/review. The notes come from a human who watched the picture and pointed at a time and a place.`,
+      'For each open note: (1) read the shot at its time and region; (2) choose the smallest change that answers it (spec.captions, spec(timeline) for timing/transition/layout/shape/camera, look.set, scene.patch as a last resort); (3) respect every item in its fix card mustNotChange; (4) do not change things the note did not ask for.',
+      'Then: scene.build if the scene changed, render.start, qa.report, verify.lint runtime, verify.reproduce, and preview.stills at the noted times.',
+      'Finally resolve each note with feedback(action:"resolve", id, status:"resolved", resolution:"<what you changed and why>"). Do not ask the human to edit the project; they only review.'
     ].join('\n') } }]
   }));
 

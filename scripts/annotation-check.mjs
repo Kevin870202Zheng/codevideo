@@ -73,13 +73,13 @@ try {
   if (created.status !== 200 || createdJson.annotation?.shotId !== 'b') fail('POST annotations failed: ' + created.status);
   const bad = await post(base, { t: 99, text: 'x' });
   if (bad.status !== 400) fail('out-of-range note should be HTTP 400, got ' + bad.status);
+  // Resolving is the agent's job (MCP feedback.resolve); the workbench has no route for it.
   const res = await post(`${base}/${createdJson.annotation.id}/resolve`, { status: 'wontfix' });
-  if (res.status !== 200 || (await res.json()).annotation.status !== 'wontfix') fail('resolve route failed');
-  const missing = await post(`${base}/an_missing/resolve`, { status: 'resolved' });
-  if (missing.status !== 404) fail('unknown note should be HTTP 404, got ' + missing.status);
+  if (res.status !== 404) fail('workbench must not resolve notes; got HTTP ' + res.status);
+  await ann.resolveAnnotation(id, createdJson.annotation.id, { status: 'wontfix', resolution: 'agent decided' });
   const got = await (await fetch(base)).json();
   if (got.items.length !== 3 || got.counts.wontfix !== 1) fail('GET annotations wrong: ' + JSON.stringify(got.counts));
-  ok('workbench routes: create (200), out-of-range (400), resolve (200), unknown (404), list');
+  ok('workbench: create (200), out-of-range (400), resolve refused (404), list; resolution goes through the agent');
 } finally {
   await new Promise(r => server.close(r));
 }

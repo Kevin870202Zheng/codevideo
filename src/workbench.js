@@ -86,12 +86,6 @@ function flatten(obj, prefix = '', out = {}) {
 
 async function handleTimelineApi(req, res, p, u, id) {
   if (p === `/api/projects/${id}/timeline` && req.method === 'GET') return json(res, await readTimeline(id));
-  if (p === `/api/projects/${id}/timeline` && req.method === 'POST') {
-    const body = await readBody(req);
-    const meta = await getProject(id);
-    if (body.expectedRevision && body.expectedRevision !== meta.revision) throw conflict(meta.revision, body.expectedRevision);
-    return json(res, await editTimeline(id, { edits: body.edits || [], order: body.order || null, note: body.note || 'workbench' }));
-  }
   if (p === `/api/projects/${id}/proxy` && req.method === 'POST') {
     const body = await readBody(req);
     const meta = await getProject(id);
@@ -118,13 +112,6 @@ async function handleTimelineApi(req, res, p, u, id) {
     return json(res, { projectId: id, revision: meta.revision, stage: meta.stage, updatedAt: meta.updatedAt });
   }
   if (p === `/api/projects/${id}/versions` && req.method === 'GET') return json(res, await listVersions(id));
-  if (p === `/api/projects/${id}/restore` && req.method === 'POST') {
-    const body = await readBody(req);
-    const meta = await getProject(id);
-    if (body.expectedRevision && body.expectedRevision !== meta.revision) throw conflict(meta.revision, body.expectedRevision);
-    const r = await restoreVersion(id, body.revision, { note: 'workbench' });
-    return json(res, { ok: true, applied: true, ...r });
-  }
   if (p === `/api/projects/${id}/compare` && req.method === 'GET') {
     const a = String(u.searchParams.get('a') || ''), b = String(u.searchParams.get('b') || '');
     const meta = await getProject(id);
@@ -145,17 +132,9 @@ async function handleTimelineApi(req, res, p, u, id) {
       restorable: { a: sa.restorable, b: sb.restorable }
     });
   }
-  if (p === `/api/projects/${id}/caption-style` && req.method === 'POST') {
-    const body = await readBody(req);
-    const meta = await getProject(id);
-    if (body.expectedRevision && body.expectedRevision !== meta.revision) throw conflict(meta.revision, body.expectedRevision);
-    return json(res, await setCaptions(id, { style: { anchor: body.anchor ?? null }, note: 'workbench caption position' }));
-  }
   const annotationsBase = `/api/projects/${id}/annotations`;
   if (p === annotationsBase && req.method === 'GET') return json(res, await listAnnotations(id));
   if (p === annotationsBase && req.method === 'POST') return json(res, await addAnnotation(id, await readBody(req)));
-  const resolveMatch = p.match(new RegExp(`^${annotationsBase}/([^/]+)/resolve$`));
-  if (resolveMatch && req.method === 'POST') return json(res, await resolveAnnotation(id, resolveMatch[1], await readBody(req)));
   return json(res, { error: 'method not allowed', path: p }, 405);
 }
 
@@ -210,31 +189,15 @@ export async function startWorkbench() {
         return json(res, { workflows: await listWorkflows() });
       }
 
-      if (p === '/api/workflows/run' && req.method === 'POST') {
-        const body = await readBody(req);
-        const job = await runWorkflow(body.workflowId, body.inputs || {});
-        return json(res, { ok: true, job });
-      }
 
       if (p === '/api/workflows/status' && req.method === 'GET') {
         const job = await workflowStatus(u.searchParams.get('jobId'));
         return json(res, { ok: true, job });
       }
 
-      if (p === '/api/workflows/resume' && req.method === 'POST') {
-        const body = await readBody(req);
-        const job = await resumeWorkflow(body.jobId, body.decision || 'approve', body.note || '');
-        return json(res, { ok: true, job });
-      }
 
-      if (p === '/api/plan/propose' && req.method === 'POST') {
-        const body = await readBody(req);
-        const plan = await proposePlan(body.brief || '', body);
-        const savedTo = body.projectId ? await savePlan(body.projectId, plan) : null;
-        return json(res, { ok: true, plan, savedTo });
-      }
 
-      const tl = p.match(/^\/api\/projects\/([^/]+)\/(timeline|proxy|versions|restore|compare|revision|scene|caption-style|annotations(?:\/[^/]+\/resolve)?)$/);
+      const tl = p.match(/^\/api\/projects\/([^/]+)\/(timeline|proxy|versions|compare|revision|scene|annotations)$/);
       if (tl) {
         try { return await handleTimelineApi(req, res, p, u, tl[1]); }
         catch (e) { log('workbench', p, e.message); return failJson(res, e); }
@@ -246,38 +209,10 @@ export async function startWorkbench() {
         if (action === 'plan' && req.method === 'GET') {
           return json(res, { ok: true, plan: await loadPlan(id) });
         }
-        if (action === 'plan/approve' && req.method === 'POST') {
-          const body = await readBody(req);
-          const planId = body.planId || (await loadPlan(id))?.id;
-          if (!planId) { json(res, { error: 'planId required' }, 400); return; }
-          const token = await issuePlanApproval(id, planId);
-          return json(res, { ok: true, planId, approvalToken: token });
-        }
-        if (action === 'materials/apply' && req.method === 'POST') {
-          const body = await readBody(req);
-          const r = await applyMaterial(id, body.materialId, body.options || {});
-          return json(res, r);
-        }
-        if (action === 'methods/apply' && req.method === 'POST') {
-          const body = await readBody(req);
-          const r = await applyMethod(id, body.methodId, body.options || {});
-          return json(res, r);
-        }
         if (action === 'spec') {
           if (req.method === 'GET') {
             const { spec } = await getProject(id);
             return json(res, spec);
-          }
-          if (req.method === 'PUT') {
-            // Raw spec edit: same guard and revision bump as every other write.
-            const body = await readBody(req);
-            const meta = await getProject(id);
-            if (!body.spec || typeof body.spec !== 'object') return json(res, { ok: false, code: 'SPEC_REQUIRED', message: 'body must be { expectedRevision, spec }' }, 400);
-            if (body.expectedRevision && body.expectedRevision !== meta.revision) return failJson(res, conflict(meta.revision, body.expectedRevision));
-            try { assertValidSpec(body.spec, 'workbench spec edit'); } catch (e) { return failJson(res, e); }
-            await saveSpec(id, body.spec, 'Spec edited in workbench');
-            const revision = await nextRevision(id, 'workbench spec edit');
-            return json(res, { ok: true, applied: true, revision });
           }
         }
         if (action === 'qa' && req.method === 'GET') return json(res, await readQa(id) || { status: 'no-qa' });

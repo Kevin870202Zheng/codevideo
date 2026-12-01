@@ -152,18 +152,14 @@ function renderAssets() {
 
 function renderWorkflows() {
   if (!workflowsCache.length) return '<div class="empty" style="margin-top:30px">正在加载工作流…</div>';
-  return `<div class="gallery-head"><div><h1 style="font-size:18px">可复用工作流</h1><div class="sub">按意图选择流程，智能体负责创意裁决，服务器负责机械步骤 · 人工闸门保持可编辑</div></div></div>
+  return `<div class="gallery-head"><div><h1 style="font-size:18px">可复用工作流</h1><div class="sub">按意图选择流程，由智能体通过 MCP 调用；这里只读</div></div></div>
     <div class="cards">${workflowsCache.map(w => `<div class="pcard" data-workflow="${w.id}">
       <div class="meta"><div class="ttl">${esc(w.name)} <span class="pill ${w.published ? 'ok' : ''}">${w.published ? '已发布' : '内置'}</span></div>
         <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(w.description)}</div>
         <div style="font-size:11px;color:var(--dim);margin-top:8px">步骤：${(w.steps || []).map(s => esc(s.tool)).join(' → ')}</div>
-        <div style="display:flex;gap:8px;margin-top:10px">
-          <input class="wf-title" placeholder="片名" style="flex:1">
-          <input class="wf-brief" placeholder="一句话 brief" style="flex:2">
-          <button class="run-workflow" data-id="${w.id}" style="padding:6px 12px;font-size:12px">运行</button>
-        </div>
+        
       </div></div>`).join('')}</div>
-    <div class="card" id="wfStatus" style="margin-top:16px;display:none"><h2>运行状态</h2><pre id="wfStatusText">等待中…</pre></div>`;
+    `;
 }
 
 function renderMethods() {
@@ -252,29 +248,6 @@ function renderHome() {
       toast(`已应用 ${r.material?.name || b.dataset.id} · ${r.revision}`);
       await loadAll();
     } catch (err) { toast('应用失败：' + err.message); }
-  });
-  main.querySelectorAll('.run-workflow').forEach(b => b.onclick = async () => {
-    const card = b.closest('.pcard');
-    const title = card.querySelector('.wf-title').value.trim() || b.dataset.id;
-    const brief = card.querySelector('.wf-brief').value.trim() || title;
-    const box = $('#wfStatus'); const text = $('#wfStatusText');
-    if (box) box.style.display = '';
-    if (text) text.textContent = '启动中…';
-    try {
-      const r = await api('/api/workflows/run', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workflowId: b.dataset.id, inputs: { title, brief, duration: 20, profile: { fps: 30, resolution: '720p' } } })
-      });
-      if (text) text.textContent = `jobId: ${r.job.jobId}\nprojectId: ${r.job.projectId}\nstatus: ${r.job.status}`;
-      toast('工作流已启动：' + r.job.jobId);
-      const poll = setInterval(async () => {
-        try {
-          const s = await api('/api/workflows/status?jobId=' + encodeURIComponent(r.job.jobId));
-          if (text) text.textContent = JSON.stringify(s.job, null, 2);
-          if (s.job.status === 'done' || s.job.status === 'failed' || s.job.status === 'waiting-human') clearInterval(poll);
-        } catch { clearInterval(poll); }
-      }, 2000);
-    } catch (err) { toast('启动失败：' + err.message); if (text) text.textContent = err.message; }
   });
   const hs = $('#homeSearch');
   if (hs) hs.oninput = () => {
@@ -367,11 +340,8 @@ function renderPane(d) {
     };
   } else if (tab === 'plan') {
     const p = d.plan;
-    pane.innerHTML = `<div class="card"><h2>创作计划（brief → 方法序列 → 检查项）</h2>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
-        <input id="planBrief" placeholder="输入或改写 brief，如：30 秒产品发布片，前三秒给出承诺…" value="${esc(d.spec?.brief || '')}" style="flex:1;min-width:320px">
-        <button id="proposePlan" class="ghost">生成计划</button>
-      </div>
+    pane.innerHTML = `<div class="card"><h2>创作计划（由智能体制定）</h2>
+      <div class="notice">计划在与智能体的对话中制定，并通过 MCP 写入项目；这里只读。想改动某个画面，请在「实时预览」里标注，或直接告诉智能体。</div>
       ${p ? `<div class="row"><span class="badge ${p.status === 'applied' ? 'ok' : 'warn'}">${esc(p.status)}</span><span class="badge">${esc(p.selected)}</span><span class="badge">${esc(p.workflowId)}</span></div>
         <div class="kv" style="margin-top:12px">
           <div class="k">意图</div><div>${esc(p.intent || '')}</div>
@@ -379,38 +349,12 @@ function renderPane(d) {
           <div class="k">方法</div><div>${(p.methods || []).map(m => esc(m.id)).join(' → ')}</div>
           <div class="k">时长/画幅</div><div>${p.duration}s · ${esc(p.aspect)} · ${p.budget?.frames || 0} 帧</div>
         </div>
-        <h2 style="margin-top:16px">三个候选结构</h2>
+        <h2 style="margin-top:16px">候选结构</h2>
         ${(p.structures || []).map(s => `<div style="margin:8px 0;padding:10px;border:1px solid var(--line);border-radius:10px;${s.selected ? 'border-color:#3d7fd6;background:#1d2a3d' : ''}"><b>${esc(s.name)}</b> ${s.selected ? '<span class="pill ok">已选</span>' : ''}<br><span style="color:var(--muted)">${esc(s.logline)}</span></div>`).join('')}
         <h2 style="margin-top:16px">时间线与检查项</h2>
-        <pre>${esc(JSON.stringify({ timeline: p.timeline, checks: p.checks, gates: p.gates }, null, 2))}</pre>
-        <div class="row"><button id="approvePlan">批准计划并获取 token</button><span id="planToken" style="color:var(--muted);font-size:12px"></span></div>
-        <div class="notice" style="margin-top:10px">批准后把 token 交给智能体，调用 <code>plan.apply(projectId, planId, approvalToken)</code>，再由工作流执行。</div>`
-        : '<div style="color:var(--muted)">尚未生成计划。填一句 brief 后点「生成计划」。</div>'}
+        <pre>${esc(JSON.stringify({ timeline: p.timeline, checks: p.checks, gates: p.gates }, null, 2))}</pre>`
+        : '<div style="color:var(--muted)">智能体尚未制定计划。</div>'}
     </div>`;
-    $('#proposePlan').onclick = async () => {
-      const brief = $('#planBrief').value.trim();
-      if (!brief) { toast('先写一句 brief'); return; }
-      try {
-        const r = await api('/api/plan/propose', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ projectId: current, brief, duration: d.spec?.duration || 30, aspect: d.spec?.aspect || '16:9', cta: d.spec?.cta || '' })
-        });
-        toast('计划已生成：' + r.plan.id);
-        loadAll();
-      } catch (e) { toast('生成失败：' + e.message); }
-    };
-    const ap = $('#approvePlan');
-    if (ap) ap.onclick = async () => {
-      try {
-        const r = await api(`/api/projects/${current}/plan/approve`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ planId: p.id })
-        });
-        $('#planToken').innerHTML = `token: <code>${esc(r.approvalToken)}</code>`;
-        copy(r.approvalToken);
-        toast('计划批准令牌已复制');
-      } catch (e) { toast('批准失败：' + e.message); }
-    };
   } else if (tab === 'shots') {
     const rows = (d.spec.shotOrder || []).map(id => {
       const x = d.spec.shots[id] || {};
@@ -419,18 +363,8 @@ function renderPane(d) {
     pane.innerHTML = `<div class="card"><h2>分镜（可由智能体用 spec.set / scene.patch 精修）</h2>
       <table><thead><tr><th>ID</th><th>时间</th><th>镜头</th><th>文字</th><th>字幕</th></tr></thead><tbody>${rows || '<tr><td colspan="5">尚未生成分镜</td></tr>'}</tbody></table></div>`;
   } else if (tab === 'spec') {
-    pane.innerHTML = `<div class="card"><h2>spec.json — 唯一真源</h2>
-      <textarea class="spec" id="specEdit">${esc(JSON.stringify(d.spec, null, 2))}</textarea>
-      <div class="row" style="margin-top:10px"><button id="saveSpec">保存规格</button><span id="saveMsg" style="color:var(--muted);font-size:12px"></span></div></div>`;
-    $('#saveSpec').onclick = async () => {
-      try {
-        const obj = JSON.parse($('#specEdit').value);
-        const r = await api(`/api/projects/${current}/spec`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision: d.project.revision, spec: obj }) });
-        if (r.ok === false) { $('#saveMsg').textContent = r.message; toast(r.message); return; }
-        $('#saveMsg').textContent = '已保存为 ' + r.revision; toast('规格已保存：' + r.revision);
-        loadAll();
-      } catch (e) { $('#saveMsg').textContent = 'JSON 错误：' + e.message; }
-    };
+    pane.innerHTML = `<div class="card"><h2>spec.json — 唯一真源（只读，由智能体修改）</h2>
+      <textarea class="spec" readonly>${esc(JSON.stringify(d.spec, null, 2))}</textarea></div>`;
   } else if (tab === 'qa') {
     const mp4 = d.artifacts.find(a => a.name === 'out.mp4');
     const review = d.review || {};
@@ -489,11 +423,11 @@ function renderLivePane(d, pane) {
     <div class="card">
       <h2>实时预览 <span class="badge">${esc(d.project.revision)}</span>
         <span style="color:var(--muted);font-size:12px;font-weight:400">浏览器直接调用场景的 renderAt(t)，不经服务端；拖动和播放都是即时的</span></h2>
-      <div class="notice">这是预览，不是导出。无声（音频只在渲染时合成）；画面与导出使用同一套 renderAt，但正式成片以 render.start 为准。${editable ? '<br>拖动：<b style="color:#ffd166">黄</b> 文字位置 · <b style="color:#7fd1ff">蓝</b> 形状中心 · <b style="color:#7fe3a0">绿</b> 字幕位置。' : '自定义场景的位置由场景代码决定，这里只能看。'}</div>
+      <div class="notice">这是预览，不是导出。无声（音频只在渲染时合成）；画面与导出使用同一套 renderAt，但正式成片以 render.start 为准。${editable ? '<br>在「在画面上标注」开启后点击画面，可在这一时刻、这一位置写下意见。' : '自定义场景的位置由场景代码决定，这里只能看。'}</div>
       <div class="live-stage" id="liveStage"><iframe id="liveFrame" src="/api/projects/${current}/scene?v=${encodeURIComponent(d.project.revision)}" title="scene preview"></iframe>
-        <div class="live-handle" id="liveHandle" style="display:none"><span></span></div>
-        <div class="live-handle shape" id="liveShape" style="display:none"><span>形状</span></div>
-        <div class="live-handle cap" id="liveCap" style="display:none"><span>字幕</span></div>
+        
+        
+        
         <div id="liveNotes"></div>
       </div>
       <div id="liveErr" style="color:#ff8a8a;font-size:12px;min-height:16px;margin-top:6px"></div>
@@ -517,9 +451,6 @@ function renderLivePane(d, pane) {
   const scrub = pane.querySelector('#liveScrub');
   const time = pane.querySelector('#liveTime');
   const playBtn = pane.querySelector('#livePlay');
-  const hText = pane.querySelector('#liveHandle');
-  const hShape = pane.querySelector('#liveShape');
-  const hCap = pane.querySelector('#liveCap');
   const notesBox = pane.querySelector('#liveNotes');
   const annotBtn = pane.querySelector('#liveAnnot');
   const player = { t: 0, playing: false, raf: 0, last: 0, ready: false, annotMode: false };
@@ -542,21 +473,6 @@ function renderLivePane(d, pane) {
     time.textContent = `${player.t.toFixed(2)} / ${dur.toFixed(2)} s`;
     const shot = shotAt(player.t);
     pane.querySelectorAll('.live-shots .pill').forEach(el => el.classList.toggle('ok', el.dataset.shot === shot));
-    if (editable && shot) {
-      const L = spec.shots[shot]?.layout || { x: 0.5, y: 0.47 };
-      hText.style.display = 'block'; pct(hText, L); hText.dataset.shot = shot; hText.querySelector('span').textContent = shot;
-      const Sh = spec.shots[shot]?.shape || { x: 0.5, y: 0.47 };
-      hShape.style.display = 'block'; pct(hShape, Sh); hShape.dataset.shot = shot;
-    } else {
-      hText.style.display = 'none'; hShape.style.display = 'none';
-    }
-    const cue = (spec.captions || []).find(c => player.t >= c.t0 && player.t < c.t1);
-    if (editable && cue) {
-      const A = spec.captionStyle?.anchor || (spec.captionStyle?.position === 'top' ? { x: 0.5, y: 0.08 } : { x: 0.5, y: 0.9 });
-      hCap.style.display = 'block'; pct(hCap, A);
-    } else {
-      hCap.style.display = 'none';
-    }
     notesBox.innerHTML = notes
       .filter(a => a.region && Math.abs(a.t - player.t) <= 0.6)
       .map(a => `<div class="live-note" title="${esc(a.text)}" style="left:${a.region.x * 100}%;top:${a.region.y * 100}%"></div>`).join('');
@@ -586,46 +502,8 @@ function renderLivePane(d, pane) {
     draw(player.t);
   };
 
-  // One drag helper for every handle: move with the pointer, commit once on release.
-  const drag = (el, snap, commit) => {
-    el.onpointerdown = ev => {
-      ev.preventDefault();
-      el.setPointerCapture(ev.pointerId);
-      const box = stage.getBoundingClientRect();
-      let pos = null;
-      el.classList.add('dragging');
-      el.onpointermove = e => {
-        pos = snap({ x: clamp01((e.clientX - box.left) / box.width), y: clamp01((e.clientY - box.top) / box.height) });
-        pos = { x: Math.round(pos.x * 1000) / 1000, y: Math.round(pos.y * 1000) / 1000 };
-        pct(el, pos);
-      };
-      el.onpointerup = async () => {
-        el.onpointermove = null;
-        el.onpointerup = null;
-        el.classList.remove('dragging');
-        if (!pos) return;
-        try { await commit(pos, el); } catch (e) { toast(e.message); }
-        await loadAll();
-      };
-    };
-  };
-  const timelineEdit = async (edit, note) => {
-    const cur = await api(`/api/projects/${current}/timeline`);
-    const r = await api(`/api/projects/${current}/timeline`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision: cur.revision, edits: [edit], note }) });
-    if (r.ok === false) toast(r.message); else toast(`${note} → ${r.revision}`);
-  };
-  if (editable) {
-    drag(hText, p => ({ x: snapX(p.x), y: snapY(p.y) }), pos => timelineEdit({ shotId: hText.dataset.shot, layout: pos }, `文字位置 ${hText.dataset.shot}`));
-    drag(hShape, p => ({ x: snapX(p.x), y: snapY(p.y) }), pos => timelineEdit({ shotId: hShape.dataset.shot, shape: pos }, `形状中心 ${hShape.dataset.shot}`));
-    drag(hCap, p => ({ x: snapX(p.x), y: p.y }), async pos => {
-      const cur = await api(`/api/projects/${current}/timeline`);
-      const r = await api(`/api/projects/${current}/caption-style`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision: cur.revision, anchor: pos }) });
-      if (r.ok === false) toast(r.message); else toast(`字幕位置 → ${r.revision}`);
-    });
-  }
-
   stage.addEventListener('click', async ev => {
-    if (!player.annotMode || ev.target.closest('.live-handle')) return;
+    if (!player.annotMode) return;
     const box = stage.getBoundingClientRect();
     const pos = { x: Math.round(clamp01((ev.clientX - box.left) / box.width) * 1000) / 1000, y: Math.round(clamp01((ev.clientY - box.top) / box.height) * 1000) / 1000 };
     const text = window.prompt(`在 ${player.t.toFixed(2)} s、画面位置 (${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) 写下意见`, '');
@@ -690,17 +568,6 @@ async function tlShowFrame(t) {
   }
 }
 
-async function tlCommit(body, okMsg) {
-  try {
-    const r = await api(`/api/projects/${current}/timeline`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision: tlRevision, ...body }) });
-    if (r.ok === false) { toast(r.message); return false; }
-    toast(`${okMsg} → ${r.revision}`);
-    return true;
-  } catch (e) {
-    toast(e.message);
-    return false;
-  }
-}
 
 async function renderTimelinePane(d, pane) {
   pane.innerHTML = '<div style="color:var(--muted)">读取时间轴…</div>';
@@ -720,12 +587,12 @@ async function renderTimelinePane(d, pane) {
 
   pane.innerHTML = `
     <div class="card">
-      <h2>时间轴 <span class="badge">${esc(tl.revision)}</span> <span style="color:var(--muted);font-size:12px;font-weight:400">点击轨道看对应帧；拖动镜头之间的黄色边界调整转场时间</span></h2>
+      <h2>时间轴 <span class="badge">${esc(tl.revision)}</span> <span style="color:var(--muted);font-size:12px;font-weight:400">点击轨道看对应帧；标记为批注</span></h2>
       ${tl.problems.length ? `<div class="notice">时间轴问题：${tl.problems.map(esc).join('；')}</div>` : ''}
       ${tl.timingBoundToScene ? '<div class="notice">custom 场景的画面不读取 spec.shots 时间：这里改的是规格，画面要 scene.patch 才会跟随。</div>' : ''}
       <div class="tl-track" id="tlTrack">
         ${shots.map(s => `<div class="tl-shot ${s.id === tlSelected ? 'sel' : ''}" data-id="${esc(s.id)}" style="left:${pct(s.start)}%;width:${pct(s.end) - pct(s.start)}%"><span>${esc(s.id)} · ${s.duration}s</span></div>`).join('')}
-        ${shots.slice(0, -1).map(s => `<div class="tl-handle" data-id="${esc(s.id)}" data-t="${s.end}" style="left:${pct(s.end)}%"></div>`).join('')}
+        
         ${an.items.map(a => `<div class="tl-mark ${esc(a.status)}" data-t="${a.t}" title="${esc(a.text)}" style="left:${pct(a.t)}%"></div>`).join('')}
         <div class="tl-playhead" id="tlHead" style="left:0%"></div>
       </div>
@@ -740,19 +607,16 @@ async function renderTimelinePane(d, pane) {
       <div class="card tl-inspector">
         ${sel ? `
         <h2>镜头 ${esc(sel.id)} · ${sel.start}s–${sel.end}s</h2>
-        <label>时长（秒）<input id="tlDur" type="number" step="0.1" min="0.2" value="${sel.duration}" ${idx === shots.length - 1 ? 'disabled' : ''}></label>
-        ${idx === shots.length - 1 ? '<div style="color:var(--dim);font-size:11px">末镜头时长 = 总时长 − 前面的镜头；要改请调前面的镜头或规格时长。</div>' : ''}
-        <label>镜头运动<select id="tlCam">${CAMERA_OPTIONS.map(([v, label]) => `<option value="${v}" ${sel.camera === v ? 'selected' : ''}>${label}</option>`).join('')}${CAMERA_OPTIONS.some(([v]) => v === sel.camera) ? '' : `<option value="static" selected>旧值「${esc(sel.camera)}」→ 静止</option>`}</select></label>
-        <label>转场（出镜头时）<select id="tlTrans">${TRANSITION_OPTIONS.map(([v, label]) => `<option value="${v}" ${sel.transition?.type === v ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-        <label>转场长度（占本镜头的比例，0.02–0.6）<input id="tlTransDur" type="number" step="0.01" min="0.02" max="0.6" value="${sel.transition?.duration ?? 0.18}"></label>
-        <label>文字<input id="tlText" value="${esc(sel.text)}"></label>
-        <label>字幕<input id="tlCap" value="${esc(sel.caption)}"></label>
-        <div class="row" style="margin-top:10px"><button id="tlApply">应用</button>
-          <button class="ghost" id="tlUp" ${idx <= 0 ? 'disabled' : ''}>前移</button>
-          <button class="ghost" id="tlDown" ${idx >= shots.length - 1 ? 'disabled' : ''}>后移</button>
-          <span id="tlMsg" style="color:var(--muted);font-size:12px"></span></div>
-        <div class="notice" style="margin-top:12px">改时长时，后面相邻的镜头整体平移；末镜头吸收余量。总长超过 ${tl.duration}s 会被拒绝，需要先改规格时长。</div>`
-        : '<div style="color:var(--muted)">尚未生成分镜。先用 plan / scene 生成。</div>'}
+        <div class="kv">
+          <div class="k">时长</div><div>${sel.duration}s</div>
+          <div class="k">镜头运动</div><div>${esc(sel.camera)}</div>
+          <div class="k">转场</div><div>${esc(sel.transition?.type || 'polygon')} · ${sel.transition?.duration ?? 0.18}</div>
+          <div class="k">文字</div><div>${esc(sel.text)}</div>
+          <div class="k">字幕</div><div>${esc(sel.caption || '—')}</div>
+          <div class="k">文字位置</div><div>${sel.layout ? `${sel.layout.x}, ${sel.layout.y}` : '默认'}</div>
+        </div>
+        <div class="notice" style="margin-top:12px">只读。修改由智能体完成：你可以在「实时预览」里标注画面，或在下方写一条时间点意见。</div>`
+        : '<div style="color:var(--muted)">尚未生成分镜。</div>'}
       </div>
     </div>
     <div class="card">
@@ -762,13 +626,13 @@ async function renderTimelinePane(d, pane) {
         <button id="anAdd" ${tlLastT == null ? 'disabled' : ''}>在当前帧添加</button>
       </div>
       <table><thead><tr><th>时间</th><th>镜头</th><th>批注</th><th>版本</th><th>状态</th><th></th></tr></thead><tbody>
-        ${an.items.map(a => `<tr data-t="${a.t}"><td>${a.t.toFixed(2)}s</td><td>${esc(a.shotId || '-')}</td><td>${esc(a.text)}${a.resolution ? `<div style="color:var(--muted);font-size:11px">→ ${esc(a.resolution)}</div>` : ''}</td><td>${esc(a.revision)}${a.stale ? ' <span class="pill warn">旧版本</span>' : ''}</td><td><span class="pill ${a.status === 'open' ? 'warn' : 'ok'}">${esc(a.status)}</span></td><td>${a.status === 'open' ? `<button class="ghost an-resolve" data-id="${esc(a.id)}">解决</button> <button class="ghost an-wontfix" data-id="${esc(a.id)}">不做</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6">暂无批注。点击轨道看一帧，再写下意见。</td></tr>'}
+        ${an.items.map(a => `<tr data-t="${a.t}"><td>${a.t.toFixed(2)}s</td><td>${esc(a.shotId || '-')}</td><td>${esc(a.text)}${a.resolution ? `<div style="color:var(--muted);font-size:11px">→ ${esc(a.resolution)}</div>` : ''}</td><td>${esc(a.revision)}${a.stale ? ' <span class="pill warn">旧版本</span>' : ''}</td><td><span class="pill ''</td></tr>`).join('') || '<tr><td colspan="6">暂无批注。点击轨道看一帧，再写下意见。</td></tr>'}
       </tbody></table>
     </div>
     <div class="card">
       <h2>版本（每次改动都是快照；恢复 = 新版本，历史不删）</h2>
       <table><thead><tr><th>revision</th><th>时间</th><th>备注</th><th>文件</th><th>状态</th><th></th></tr></thead><tbody>
-        ${vs.versions.slice().reverse().map(v => `<tr><td>${esc(v.revision)}${v.current ? ' <span class="pill ok">当前</span>' : ''}</td><td>${esc((v.capturedAt || '').slice(11, 19))}</td><td>${esc(v.note)}</td><td>${v.files}</td><td>${v.restorable ? '可恢复' : '<span style="color:#ff8a8a">不可恢复</span>'}</td><td>${v.current || !v.restorable ? '' : `<button class="ghost tl-restore" data-rev="${esc(v.revision)}">恢复为新版本</button>`}</td></tr>`).join('') || '<tr><td colspan="6">暂无快照</td></tr>'}
+        ${vs.versions.slice().reverse().map(v => `<tr><td>${esc(v.revision)}${v.current ? ' <span class="pill ok">当前</span>' : ''}</td><td>${esc((v.capturedAt || '').slice(11, 19))}</td><td>${esc(v.note)}</td><td>${v.files}</td><td>${v.restorable ? '可恢复' : '<span style="color:#ff8a8a">不可恢复</span>'}</td><td>''</td></tr>`).join('') || '<tr><td colspan="6">暂无快照</td></tr>'}
       </tbody></table>
     </div>
     <div class="card">
@@ -784,7 +648,6 @@ async function renderTimelinePane(d, pane) {
 
   const track = pane.querySelector('#tlTrack');
   track.onclick = ev => {
-    if (ev.target.closest('.tl-handle')) return;
     const r = track.getBoundingClientRect();
     const t = Math.min(tl.duration, Math.max(0, (ev.clientX - r.left) / r.width * tl.duration));
     const hit = shots.find(x => t >= x.start && t < x.end) || shots[shots.length - 1];
@@ -793,61 +656,7 @@ async function renderTimelinePane(d, pane) {
     pane.querySelector('#tlHead').style.left = pct(t) + '%';
     tlShowFrame(t);
   };
-  track.querySelectorAll('.tl-handle').forEach(h => h.onpointerdown = ev => {
-    ev.preventDefault(); ev.stopPropagation();
-    h.setPointerCapture(ev.pointerId);
-    const r = track.getBoundingClientRect();
-    const i = shots.findIndex(s => s.id === h.dataset.id);
-    const left = shots[i], right = shots[i + 1];
-    const minT = left.start + 0.2, maxT = right.end - 0.2;
-    const t0 = Number(h.dataset.t);
-    let t = t0, lastSent = 0;
-    const toT = x => Math.min(maxT, Math.max(minT, (x - r.left) / r.width * tl.duration));
-    const block = id => track.querySelector(`.tl-shot[data-id="${id}"]`);
-    const paint = () => {
-      h.style.left = pct(t) + '%';
-      const a = block(left.id), b = block(right.id);
-      if (a) a.style.width = (pct(t) - pct(left.start)) + '%';
-      if (b) { b.style.left = pct(t) + '%'; b.style.width = (pct(right.end) - pct(t)) + '%'; }
-    };
-    h.onpointermove = e => {
-      t = toT(e.clientX);
-      paint();
-      if (Date.now() - lastSent > 180) { lastSent = Date.now(); tlShowFrame(Math.max(0, t - 0.01)); }
-    };
-    h.onpointerup = async () => {
-      h.onpointermove = null; h.onpointerup = null;
-      const snapped = Math.round(t * 1000) / 1000;
-      if (Math.abs(snapped - t0) < 0.001) return;
-      const ok = await tlCommit({ edits: [{ shotId: left.id, endAt: snapped }], note: `boundary ${left.id}|${right.id} -> ${snapped}s` }, `边界 ${snapped}s`);
-      await loadAll();
-      if (ok) tlShowFrame(Math.max(0, snapped - 0.01));
-    };
-  });
 
-  const applyBtn = pane.querySelector('#tlApply');
-  if (applyBtn) {
-    applyBtn.onclick = async () => {
-      const edit = {
-        shotId: sel.id, text: pane.querySelector('#tlText').value, caption: pane.querySelector('#tlCap').value, camera: pane.querySelector('#tlCam').value,
-        transition: { type: pane.querySelector('#tlTrans').value, duration: Number(pane.querySelector('#tlTransDur').value) }
-      };
-      const durEl = pane.querySelector('#tlDur');
-      const dur = durEl && !durEl.disabled ? Number(durEl.value) : sel.duration;
-      if (durEl && !durEl.disabled && Math.abs(dur - sel.duration) > 0.001) edit.duration = dur;
-      const ok = await tlCommit({ edits: [edit], note: `edit ${sel.id}` }, `镜头 ${sel.id} 已更新`);
-      if (!ok) { pane.querySelector('#tlMsg').textContent = '未写入（见提示）'; return; }
-      await loadAll();
-    };
-    const move = async delta => {
-      const ids = shots.map(s => s.id);
-      const j = idx + delta;
-      [ids[idx], ids[j]] = [ids[j], ids[idx]];
-      if (await tlCommit({ order: ids, note: `reorder ${sel.id}` }, '顺序已调整')) await loadAll();
-    };
-    pane.querySelector('#tlUp').onclick = () => move(-1);
-    pane.querySelector('#tlDown').onclick = () => move(1);
-  }
   const focusT = tlFocusT ?? (sel ? (sel.start + sel.end) / 2 : 0);
   tlFocusT = null;
   pane.querySelector('#tlHead').style.left = pct(focusT) + '%';
@@ -864,31 +673,12 @@ async function renderTimelinePane(d, pane) {
       await renderTimelinePane(d, pane);
     } catch (e) { toast(e.message); }
   };
-  pane.querySelectorAll('.an-resolve, .an-wontfix').forEach(btn => btn.onclick = async () => {
-    const wontfix = btn.classList.contains('an-wontfix');
-    const resolution = wontfix ? '' : (window.prompt('怎么处理的？（可留空）', '') || '');
-    try {
-      await api(`/api/projects/${current}/annotations/${encodeURIComponent(btn.dataset.id)}/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: wontfix ? 'wontfix' : 'resolved', resolution }) });
-      await renderTimelinePane(d, pane);
-    } catch (e) { toast(e.message); }
-  });
   pane.querySelectorAll('.tl-mark').forEach(m => m.onclick = ev => {
     ev.stopPropagation();
     tlFocusT = Number(m.dataset.t);
     tlShowFrame(tlFocusT);
   });
 
-  pane.querySelectorAll('.tl-restore').forEach(btn => btn.onclick = async () => {
-    const rev = btn.dataset.rev;
-    if (!confirm(`把 ${rev} 恢复为新版本？当前版本会保留在历史里。`)) return;
-    try {
-      const r = await api(`/api/projects/${current}/restore`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision: rev, expectedRevision: tlRevision }) });
-      if (r.ok === false) { toast(r.message); return; }
-      toast(`${rev} 已恢复为 ${r.revision}`);
-      tlSelected = null;
-      await loadAll();
-    } catch (e) { toast(e.message); }
-  });
 
   pane.querySelector('#cmpGo').onclick = async () => {
     const a = pane.querySelector('#cmpA').value, b = pane.querySelector('#cmpB').value;
