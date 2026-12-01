@@ -5,6 +5,7 @@
 import path from 'node:path';
 import fsp from 'node:fs/promises';
 import { sha256 } from '../src/util.js';
+import { config } from '../src/config.js';
 import { createSkillDraft, readSkill, verifySkill, promoteSkill, updateSkillEvidenceRef } from '../src/skills.js';
 import { addAsset, curateAsset, readAsset } from '../src/library.js';
 
@@ -290,7 +291,10 @@ async function putAsset({ id, name, filename, kind, text, code = null, purpose =
   return r.asset;
 }
 
+const archived = await fsp.access(path.join(config.workspace, '_evidence', 'first-light', 'manifest.json'))
+  .then(() => true).catch(() => false);
 for (const rel of sourceFiles) {
+  if (archived) continue; // sources now live in the evidence archive, not the asset library
   const text = await fsp.readFile(path.join(SRC, rel), 'utf8');
   const filename = path.basename(rel);
   const id = 'fl-src-' + filename.toLowerCase().replace(/[^a-z0-9]+/g, '-');

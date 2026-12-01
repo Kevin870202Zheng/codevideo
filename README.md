@@ -21,6 +21,10 @@
 - 无法用内部工具重放的方法论（WebGL 多 pass、Python 配乐、长片分段渲染）可用 `evidenceMode:"evidence"` 创建草稿：`verify` 会核验引用项目的 verify / QA / verdict 与声明文件的 SHA-256，通过后才可 `promote`。外部作品可用 `evidenceRef.source` 指向源码目录与文件哈希。
 - 素材库新增 `shader` / `script` 两类，并支持 `glsl-fragment-v1` 代码格式。`library.instantiate` 会为 GLSL 片段生成最小 WebGL2 场景，注入 `uTime / uRes / uP`，同参数帧可复现。
 
+**证据存档与提纯**
+
+`npm run curate` 把 first-light 的 15 个证据文件复制到工作区 `_evidence/first-light/`（含 manifest 与每个文件的 SHA-256），并把导入 skill 的验证引用改指向存档——脱离原仓库也能复验。同时按「是否能直接改变画面/声音的审美结果」提纯：38 条 skill 留 19 条（通用流程、QA 门禁、重复方法降级为 deprecated，仍可读）；素材只留 3 段可注入的 GLSL 为 curated，原始源码移入证据存档，被旧项目引用的早期测试素材保留记录但标记为 draft，不再进入排序。
+
 **已沉淀的 FIRST LIGHT**
 
 `npm run import:first-light` 已从 [fifi-video 的 first-light](https://github.com/huiq777/fifi-video)（MIT）导入 10 条 skill 与 17 条素材：方法论覆盖分段母版渲染、逐层构建、八变体、WebGL2 多 pass、大气散射 / 32 正弦海面 / 体积云、声画同层编曲、八种风格化；素材含原始源码与三段可注入的 GLSL 片段。全部按哈希核验、保留 MIT 署名。
