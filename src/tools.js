@@ -44,6 +44,7 @@ import { verifyRender, readVerify } from './verify.js';
 import { lintProject } from './lint.js';
 import { readTimeline, editTimeline } from './timeline.js';
 import { checkTextLayout } from './layout.js';
+import { whatIf } from './preview-loop.js';
 import { addAnnotation, listAnnotations, resolveAnnotation, buildFixCards, updateAnnotation, deleteAnnotation } from './annotations.js';
 import { reproduceRender } from './reproduce.js';
 import { breakdownReference, probeAudio } from './video.js';
@@ -742,6 +743,23 @@ export async function registerTools(server) {
     const stills = await renderStills(projectId, ts, { ...previewSize(meta.spec, 960), save: true });
     const contact = await makeContactSheet(projectId, stills.map(s => s.path), artifactPath(projectId, meta.revision, 'contact.png'));
     return pack({ projectId, revision: meta.revision, contactSheet: contact, frames: stills.map(({ t, path, sha256: h }) => ({ t, path, sha256: h })) }, imageBlocks(stills));
+  }));
+
+  defineTool('preview.whatif', {
+    description: 'Fast coding loop: render candidate scene code or spec edits in a scratch project, compare with the saved frames, run layout/contrast checks — without writing to the project or creating a revision. Keep changes later with scene.build/spec.set.',
+    inputSchema: {
+      projectId: z.string(),
+      code: z.string().optional().describe('candidate full custom scene HTML with window.renderAt(t)'),
+      specEdits: z.array(z.object({ path: z.string(), value: z.any() })).optional().describe('candidate spec changes, e.g. {path:"shots.s01.text", value:"..."}'),
+      times: z.array(z.number()).optional(),
+      width: z.number().min(160).max(1920).optional(),
+      height: z.number().min(90).max(1080).optional(),
+      compare: z.boolean().optional(),
+      checks: z.boolean().optional()
+    }
+  }, wrap(async (a) => {
+    const { result, images } = await whatIf(a.projectId, a);
+    return pack(result, images);
   }));
 
   defineTool('render.estimate', {
@@ -1884,6 +1902,19 @@ function facetCounts(items, values) {
   });
 
   // ---- Prompts ----
+  srv.registerPrompt('fast-iterate', {
+    description: 'Tight code-preview-modify loop for a code video: avoid full renders while iterating',
+    argsSchema: { projectId: z.string() }
+  }, async ({ projectId }) => ({
+    messages: [{ role: 'user', content: { type: 'text', text: [
+      `You are iterating on the scene of project ${projectId}. A full render is slow; do not use render.start while experimenting.`,
+      'Loop: (1) write a candidate change; (2) call preview(action:"whatif", projectId, code or specEdits, times:[3-5 representative moments], compare:true, checks:true); (3) look at the returned before/after image and the candidate frames; (4) read layoutOk/contrastOk and their violations; (5) adjust and repeat.',
+      'whatif never writes to the project and creates no revision, so you can try as many candidates as needed. For a custom scene, pass full HTML in `code`. For a template scene, pass `specEdits` such as {path:"shots.s01.text", value:"..."}.',
+      'When the frames are good, persist exactly once with scene(action:"build", mode:"custom", code:...) or spec(action:"set"), then run preview(action:"stills") for a final look and only then render(action:"start").',
+      'If layout or contrast checks fail, fix them in the candidate before persisting. Do not ask the human to review every experiment.'
+    ].join('\n') } }]
+  }));
+
   srv.registerPrompt('skill-author', {
     description: 'Turn a flow that worked in a real project into a draft skill, verify it by replay, then promote it',
     argsSchema: { projectId: z.string(), kind: z.string() }

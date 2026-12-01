@@ -14,6 +14,17 @@
 
 人提的意见以「待处理批注」的形式进入项目：智能体读取 `video://projects/{id}/review` 资源（或使用 `apply-review` 提示词），逐条做最小改动，再用 `feedback(action:"resolve")` 回写处理结果。
 
+## 快速反馈循环（给 agent）
+
+写视频代码时不要每改一次就 `render(start)`——那很慢。用 `preview(action:"whatif")`：
+
+- 传候选场景代码（`code`，完整 HTML）或候选规格改动（`specEdits`，如 `{path:"shots.s01.text", value:"..."}`），加几个时间点。
+- 系统在临时项目里渲染这些帧，返回与当前版本的**并排对比图**、候选帧图片、每帧 sha256 是否变化，以及 `layoutOk` / `contrastOk` 和具体违规项。
+- **不写项目、不产生 revision**，可以反复试。满意后再用 `scene(build)` 或 `spec(set)` 正式落盘一次，再看 `preview(stills)`，最后才 `render(start)`。
+- 提示词 `fast-iterate` 把这个循环直接交给 agent。
+
+自定义场景用 `code`；规格改动只对 template 场景直接生效，自定义场景的代码若不读 spec，改规格不会改变画面，工具会在返回值里说明。`npm run check:preview` 验证临时预览不污染项目。
+
 ## 作品与版本
 
 一个短片是**作品（work）**，每次迭代是它的一个**版本（version）**。每个项目都是一个版本，带 `workId` 与 `versionNo`；同一主题的多次重做在审片台里归到同一部作品，而不是散成几个互不相干的项目。
