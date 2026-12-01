@@ -26,6 +26,7 @@
     "check:skills": "node scripts/skill-check.mjs",
     "check:library": "node scripts/library-check.mjs",
     "check:tools": "node scripts/tool-inventory.mjs",
+    "import:first-light": "node scripts/firstlight-import.mjs",
     "check:complete": "node scripts/complete-check.mjs",
     "check:color": "node scripts/color-check.mjs",
     "styles:check": "node scripts/check-styles.mjs"

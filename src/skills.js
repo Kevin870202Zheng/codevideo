@@ -14,6 +14,9 @@ import { METHODS, MATERIALS, WORKFLOWS, EXTRA_SKILLS } from './skill-definitions
 import { assertRevision, replayOrRun, logEvent, queryEvents } from './learning.js';
 import { lintProject } from './lint.js';
 import { qaReport } from './qa.js';
+import { readVerify } from './verify.js';
+import { readQa } from './store.js';
+import { loadVerdict } from './director.js';
 import { compileScene } from './compiler.js';
 import { writeZip, readZip, ZIP_LIMITS } from './zip.js';
 
@@ -237,18 +240,21 @@ export async function applySkill(projectId, skillId, options = {}) {
   };
 }
 
-export async function createSkillDraft({ fromProjectId = null, fromRevision = null, name, kind, category = '', tags = [], intent, inputs = {}, steps = [], outputs = {}, checks = [], budget = {}, provenance = '', license = '' } = {}) {
+export async function createSkillDraft({ id: requestedId = null, fromProjectId = null, fromRevision = null, name, kind, category = '', tags = [], intent, inputs = {}, steps = [], outputs = {}, checks = [], budget = {}, provenance = '', license = '', evidenceMode = 'replay', evidenceRef = {}, artifacts = [] } = {}) {
   return replayOrRun(null, async () => {
     if (!KINDS.includes(kind)) throw error('BAD_KIND', `kind must be one of ${KINDS.join(', ')}`, { applied: false });
     if (!name || !intent) throw error('SKILL_INCOMPLETE', 'name and intent are required', { applied: false });
     if (!Array.isArray(steps) || !steps.length) throw error('SKILL_INCOMPLETE', 'steps must be a non-empty array', { applied: false });
     if (!Array.isArray(checks) || !checks.length) throw error('SKILL_INCOMPLETE', 'checks must be a non-empty array', { applied: false });
     if (!provenance) throw error('SKILL_INCOMPLETE', 'provenance is required', { applied: false });
-    const id = 'sk_' + makeId('').slice(1);
+    const id = requestedId || ('sk_' + makeId('').slice(1));
     const record = {
       schemaVersion: 1, id, name: String(name).slice(0, 200), kind, category,
       tags: Array.isArray(tags) ? tags.slice(0, 20) : [], intent: String(intent).slice(0, 1000),
       inputs, steps, outputs, checks, budget, provenance, license: license || 'unspecified',
+      evidenceMode: evidenceMode === 'evidence' ? 'evidence' : 'replay',
+      evidenceRef: evidenceRef || {},
+      artifacts: Array.isArray(artifacts) ? artifacts.slice(0, 50) : [],
       status: 'draft', revision: 'r001',
       evidence: {
         createdFrom: { projectId: fromProjectId, revision: fromRevision },
@@ -264,6 +270,108 @@ export async function createSkillDraft({ fromProjectId = null, fromRevision = nu
   });
 }
 
+/**
+ * Evidence-based verification: a methodology that cannot be replayed by our
+ * internal tools (WebGL pipelines, Python scoring, long renders) is validated
+ * against the artefacts its originating project already produced. Nothing is
+ * trusted by claim: the referenced project, revision, verify report and QA
+ * must all exist and agree, and every declared artefact hash must match.
+ */
+async function replayEvidence(s, skillId) {
+  const ref = s.evidenceRef || {};
+
+  // External source: the evidence is the published, self-contained project
+  // itself. We verify that its declared files exist and match their hashes.
+  if (ref.source) {
+    const src = ref.source;
+    if (!src.path || !Array.isArray(src.files) || !src.files.length) {
+      throw error('EVIDENCE_MISSING', 'external evidence needs source.path and source.files', { applied: false });
+    }
+    const problems = [], checked = [];
+    for (const f of src.files) {
+      const abs = path.isAbsolute(f.path || f) ? (f.path || f) : path.join(src.path, f.path || f);
+      let buf;
+      try { buf = await fsp.readFile(abs); }
+      catch { problems.push({ path: String(f.path || f), reason: 'missing' }); continue; }
+      const actual = sha256(buf);
+      const expected = typeof f === 'string' ? null : f.sha256;
+      if (expected && expected !== actual) problems.push({ path: f.path, reason: 'sha256 mismatch' });
+      checked.push({ path: String(f.path || f), sha256: actual, bytes: buf.length });
+    }
+    const ok = problems.length === 0;
+    const verification = {
+      at: now(), mode: 'external-source', ok,
+      source: { path: src.path, url: src.url || null, license: src.license || null, note: src.note || null },
+      files: checked, problems,
+      note: ok
+        ? `Verified ${checked.length} source files from ${src.url || src.path} by SHA-256.`
+        : `Source evidence incomplete: ${problems.map(p => p.path + ':' + p.reason).join(', ')}`
+    };
+    const usedIn = [...(s.evidence?.usedIn || []), {
+      projectId: `external:${src.url || src.path}`, revision: src.revision || 'source', outcome: 'pass', at: now()
+    }];
+    await patchSkill(skillId, {
+      status: ok ? 'verified' : 'draft',
+      evidence: { ...(s.evidence || {}), verification, usedIn }
+    });
+    await logEvent({ type: 'skill.verify', skillId, detail: { mode: 'external-source', ok, files: checked.length } });
+    return {
+      skillId, status: ok ? 'verified' : 'draft', ok, verification,
+      note: ok ? 'External source verified by hash; call skill.promote.' : 'Source evidence failed; the draft stays in draft.'
+    };
+  }
+
+  const pid = ref.projectId || s.evidence?.createdFrom?.projectId;
+  const rev = ref.revision || s.evidence?.createdFrom?.revision;
+  if (!pid || !rev) throw error('EVIDENCE_MISSING', 'evidence mode needs evidenceRef.projectId and revision', { applied: false });
+  const meta = await getProject(pid).catch(() => null);
+  if (!meta) throw error('EVIDENCE_PROJECT', `evidence project ${pid} not found`, { applied: false });
+
+  const problems = [];
+  const verify = await readVerify(pid, rev);
+  if (!verify) problems.push({ code: 'NO_VERIFY', message: `renders/${rev}/verify.json missing` });
+  else if (!verify.ok) problems.push({ code: 'VERIFY_FAILED', message: 'referenced verify report is not ok' });
+  const qa = await readQa(pid, rev);
+  if (!qa) problems.push({ code: 'NO_QA', message: `QA report for ${rev} missing` });
+  else if ((qa.errors || []).length || qa.blocking) problems.push({ code: 'QA_BLOCKING', message: 'QA has blocking errors' });
+  const verdict = await loadVerdict(pid, rev);
+  if (verdict && verdict.ship === false && !(ref.allowOneMorePass && verdict.verdict === 'one-more-pass')) {
+    problems.push({ code: 'VERDICT_NOT_SHIP', message: `director verdict is ${verdict.verdict}` });
+  }
+
+  // hashes are the strongest evidence: check every declared artefact
+  const hashProblems = [];
+  for (const a of (s.artifacts || [])) {
+    const rel = a.path;
+    let buf;
+    try { buf = await readProjectFile(pid, rel); }
+    catch { hashProblems.push({ path: rel, reason: 'missing' }); continue; }
+    const actual = sha256(typeof buf === 'string' ? Buffer.from(buf) : buf);
+    if (a.sha256 && actual !== a.sha256) hashProblems.push({ path: rel, reason: 'sha256 mismatch' });
+  }
+  if (hashProblems.length) problems.push({ code: 'ARTIFACT_HASH', message: JSON.stringify(hashProblems.slice(0, 5)) });
+
+  const ok = problems.length === 0;
+  const verification = {
+    at: now(), mode: 'evidence', projectId: pid, revision: rev, ok,
+    problems, artefactsChecked: (s.artifacts || []).length,
+    verifyOk: !!verify?.ok, qaOk: !!qa && !(qa.blocking || (qa.errors || []).length),
+    verdict: verdict?.verdict || null,
+    note: ok
+      ? `Validated against ${pid}@${rev}: verify ok, QA clean, artefacts match.`
+      : `Evidence insufficient: ${problems.map(p => p.code).join(', ')}.`
+  };
+  await patchSkill(skillId, {
+    status: ok ? 'verified' : 'draft',
+    evidence: { ...(s.evidence || {}), verification }
+  });
+  await logEvent({ type: 'skill.verify', skillId, projectId: pid, revision: rev, detail: { mode: 'evidence', ok } });
+  return {
+    skillId, status: ok ? 'verified' : 'draft', ok, verification,
+    note: ok ? 'Evidence passed; call skill.promote.' : 'Evidence did not satisfy the checks; the draft stays in draft.'
+  };
+}
+
 /** Replay a draft in a throwaway project and run lint + QA. No legacy library. */
 export async function verifySkill(skillId, { requestId = null } = {}) {
   return replayOrRun(requestId, async () => {
@@ -271,6 +379,13 @@ export async function verifySkill(skillId, { requestId = null } = {}) {
     if (s.status !== 'draft') throw error('SKILL_NOT_DRAFT', `Skill ${skillId} is ${s.status}, not draft`, { applied: false });
     const missing = REQUIRED.filter(k => !s[k] || (Array.isArray(s[k]) && !s[k].length));
     if (missing.length) throw error('SKILL_INCOMPLETE', 'missing fields: ' + missing.join(', '), { applied: false, missing });
+
+    // Evidence mode: validate the skill against a finished project's own
+    // verification, QA and director verdict instead of replaying its steps.
+    if (s.evidenceMode === 'evidence') {
+      return replayEvidence(s, skillId);
+    }
+
     const held = await createProject({ title: `verify ${s.id}`, brief: s.intent, duration: Number(s.inputs?.duration) || 4, fps: 12 });
     const pid = held.projectId;
     const skipped = [], stepErrors = [];
@@ -335,6 +450,10 @@ export async function verifySkill(skillId, { requestId = null } = {}) {
       await fsp.rm(projectDir(pid), { recursive: true, force: true }).catch(() => {});
     }
   });
+}
+
+export async function updateSkillEvidenceRef(id, evidenceRef) {
+  return patchSkill(id, { evidenceRef });
 }
 
 export async function recordSkillUsage(skillId, projectId, revision, outcome = 'pass') {

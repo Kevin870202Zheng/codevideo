@@ -1320,7 +1320,20 @@ export async function registerTools(server) {
       steps: z.array(z.any()).min(1), outputs: z.record(z.any()).optional(),
       checks: z.array(z.string()).min(1), budget: z.record(z.any()).optional(),
       provenance: z.string(), license: z.string().optional(),
-      fromProjectId: z.string().optional(), fromRevision: z.string().optional()
+      fromProjectId: z.string().optional(), fromRevision: z.string().optional(),
+      evidenceMode: z.enum(['replay', 'evidence']).optional().describe('evidence validates against a finished project instead of replaying steps'),
+      evidenceRef: z.object({
+        projectId: z.string().optional(), revision: z.string().optional(),
+        allowOneMorePass: z.boolean().optional(),
+        source: z.object({
+          path: z.string(), url: z.string().optional(), license: z.string().optional(),
+          revision: z.string().optional(), note: z.string().optional(),
+          files: z.array(z.union([z.string(), z.object({ path: z.string(), sha256: z.string().optional() })])).min(1)
+        }).optional()
+      }).optional(),
+      artifacts: z.array(z.object({
+        path: z.string(), sha256: z.string().optional()
+      })).optional().describe('files whose sha256 is checked during evidence verification')
     }
   }, wrap(async (a) => pack(await createSkillDraft(a))));
 
@@ -1493,7 +1506,7 @@ export async function registerTools(server) {
     description: 'Register an agent-supplied reference/production asset (image, HDRI, texture, model, audio, document) with source/license/author provenance. Accepts base64 bytes or an http(s) URL. No model is called.',
     inputSchema: {
       projectId: z.string().optional(),
-      kind: z.enum(['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font', 'video']),
+      kind: z.enum(['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font', 'video', 'shader', 'script']),
       name: z.string().optional(),
       filename: z.string().optional(),
       source: z.string().optional().describe('URL or attribution string; recorded verbatim in the manifest.'),
@@ -1616,7 +1629,7 @@ export async function registerTools(server) {
     description: 'Batch-register assets. Each item is independent: returns per-item ok/code, duplicates by SHA-256 are reused, one bad item does not stop the batch (max 50).',
     inputSchema: {
       items: z.array(z.object({
-        kind: z.enum(['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font', 'video']),
+        kind: z.enum(['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font', 'video', 'shader', 'script']),
         projectId: z.string().optional(), scope: z.enum(['project', 'workspace']).optional(),
         name: z.string().optional(), filename: z.string().optional(),
         filePath: z.string().optional(), dataBase64: z.string().optional(), url: z.string().optional(),

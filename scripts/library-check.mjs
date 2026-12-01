@@ -96,6 +96,30 @@ const ha = JSON.stringify(a?.[0]?.data), hb = JSON.stringify(b?.[0]?.data);
 if (!ha || ha !== hb) fail('instantiated fragment is not deterministic');
 ok('same asset + same params renders identical frames');
 
+// GLSL fragments get a WebGL2 runner instead of the Canvas overlay injection.
+const GLSL = 'void main(){vec2 u=(gl_FragCoord.xy-0.5*uRes)/uRes.y;float a=exp(-abs(length(u)-0.3-uP.x*0.1)*30.0);fragColor=vec4(a*0.2,a*0.8,a,1.0);}';
+const sh = await lib.addAsset({
+  kind: 'shader', filename: 'ring.frag', name: 'GLSL ring', license: 'MIT',
+  scope: 'workspace', dataBase64: Buffer.from(GLSL).toString('base64'),
+  purpose: ['shader'], traits: { format: 'glsl-fragment-v1' },
+  code: { format: 'glsl-fragment-v1', entry: GLSL, params: { x: 1 } }
+});
+const glslCheck = lib.checkCodeFragment(sh.asset.code);
+if (!glslCheck.ok) fail('valid GLSL fragment rejected: ' + JSON.stringify(glslCheck.violations));
+const badGlsl = lib.checkGlslFragment('#version 300 es\nvoid main(){gl_FragColor=vec4(1.0);}');
+if (badGlsl.ok) fail('GLSL with its own #version should be rejected');
+ok('GLSL format is validated (and #version conflicts are rejected)');
+await lib.curateAsset({ id: sh.asset.id, quality: 'verified' });
+const gi = await lib.instantiateAsset({ assetId: sh.asset.id, projectId: p.projectId, args: { x: 2 } });
+if (gi.format !== 'glsl-fragment-v1') fail('GLSL instantiate returned wrong format');
+const ghtml = await store.readProjectFile(p.projectId, 'scene/index.html');
+if (!ghtml.includes('uTime') || !ghtml.includes('fragColor')) fail('WebGL2 runner was not generated');
+const gstills = await renderStills(p.projectId, [0.5], { width: 320, height: 180, save: false });
+if (!gstills?.length) fail('GLSL scene did not render');
+const ga = await lib.readAsset(sh.asset.id);
+if (ga.usage.count !== 1) fail('GLSL usage was not recorded');
+ok('GLSL fragment instantiates into a renderable WebGL2 scene and records usage');
+
 await expectCode(() => lib.instantiateAsset({ assetId: id, projectId: p.projectId, expectedRevision: 'r999' }), 'REVISION_CONFLICT', 'instantiate honours expectedRevision');
 const replayed = await lib.instantiateAsset({ assetId: id, projectId: p.projectId, requestId: 'library-check-inst' });
 const replayed2 = await lib.instantiateAsset({ assetId: id, projectId: p.projectId, requestId: 'library-check-inst' });

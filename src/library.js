@@ -20,7 +20,7 @@ import { assertRevision, replayOrRun, logEvent } from './learning.js';
 import { normaliseClip } from './clips.js';
 
 const LIB = path.join(config.workspace, '_assetLibrary.json');
-const KINDS = ['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font', 'video'];
+const KINDS = ['image', 'hdri', 'texture', 'model', 'audio', 'document', 'font', 'video', 'shader', 'script'];
 const EXT = {
   image: ['.png', '.jpg', '.jpeg', '.webp', '.gif'],
   hdri: ['.hdr'],
@@ -29,7 +29,9 @@ const EXT = {
   audio: ['.wav', '.mp3', '.ogg'],
   document: ['.txt', '.md', '.json', '.pdf'],
   font: ['.ttf', '.otf', '.woff', '.woff2'],
-  video: ['.mp4', '.mov', '.webm']
+  video: ['.mp4', '.mov', '.webm'],
+  shader: ['.frag', '.glsl', '.vert', '.comp'],
+  script: ['.js', '.mjs', '.py', '.sh']
 };
 const MAX_BYTES = 64 * 1024 * 1024;
 // Licences that permit redistribution/derivative use in a rendered video.
@@ -104,7 +106,11 @@ export async function addAsset(input = {}) {
   if (!EXT[kind].includes(ext)) {
     throw Object.assign(new Error(`extension ${ext} is not valid for kind ${kind} (allowed: ${EXT[kind].join(', ')})`), { code: 'BAD_EXTENSION' });
   }
-  const id = makeId('a');
+  const id = input.id ? String(input.id) : makeId('a');
+  if (!/^[A-Za-z0-9_-]{2,80}$/.test(id)) throw Object.assign(new Error('invalid asset id'), { code: 'BAD_ID' });
+  if ((await readLib()).assets?.some(a => a.id === id)) {
+    throw Object.assign(new Error('Asset id already exists: ' + id), { code: 'ASSET_ID_EXISTS' });
+  }
   const filename = `${id}${ext}`;
   const rel = scope === 'project'
     ? path.posix.join('assets', kind, filename)
@@ -449,6 +455,65 @@ export function checkSceneFragment(entry) {
   return { ok: violations.length === 0, violations };
 }
 
+/**
+ * GLSL fragments are compiled by our WebGL2 runner, which owns the version
+ * pragma, the output declaration and the uTime/uRes/uP uniforms. A source that
+ * declares its own #version would conflict, so it is rejected with a clear
+ * reason instead of producing a confusing compiler error at render time.
+ */
+export function checkGlslFragment(entry) {
+  const text = String(entry || '');
+  const violations = [];
+  if (/#version/.test(text)) violations.push('do not declare #version; the runner supplies it');
+  if (!/void\s+main\s*\(/.test(text)) violations.push('missing void main()');
+  if (/\bfragColor\s*=/.test(text) === false) violations.push('must write to fragColor');
+  if (/\btexture\s*\(/.test(text)) violations.push('external textures are not available in an instantiated fragment');
+  return { ok: violations.length === 0, violations };
+}
+
+export function checkCodeFragment(code) {
+  const format = code?.format || 'scene-fragment-v1';
+  if (format === 'scene-fragment-v1') return checkSceneFragment(code?.entry);
+  if (format === 'glsl-fragment-v1') return checkGlslFragment(code?.entry);
+  return { ok: false, violations: ['unsupported code format: ' + format] };
+}
+
+function glslSceneHtml(assetId, source, params) {
+  const nums = Object.keys(params || {}).filter(k => Number.isFinite(Number(params[k]))).sort();
+  const p = [0,0,0,0].map((_, i) => Number(nums[i] != null ? params[nums[i]] : 0));
+  const pNames = nums.slice(0, 4).join(',');
+  const fs = [
+    '#version 300 es',
+    'precision highp float;',
+    'out vec4 fragColor;',
+    'uniform float uTime;',
+    'uniform vec2 uRes;',
+    'uniform vec4 uP;',
+    '// params: ' + (pNames || '(none)'),
+    String(source || '')
+  ].join('\n');
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style></head><body><canvas id="c"></canvas><script>
+  (function(){
+    var cv=document.getElementById('c'), gl=cv.getContext('webgl2',{antialias:false,alpha:false,preserveDrawingBuffer:true,powerPreference:'high-performance'});
+    if(!gl){document.body.textContent='WebGL2 unavailable';return;}
+    var vs='#version 300 es\\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}';
+    function sh(t,src){var s=gl.createShader(t);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s;}
+    var prog=gl.createProgram();gl.attachShader(prog,sh(gl.VERTEX_SHADER,vs));gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,${JSON.stringify(fs)}));gl.linkProgram(prog);
+    if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(prog));
+    gl.useProgram(prog);gl.bindVertexArray(gl.createVertexArray());
+    var uT=gl.getUniformLocation(prog,'uTime'),uR=gl.getUniformLocation(prog,'uRes'),uP=gl.getUniformLocation(prog,'uP');
+    window.setSize=function(w,h){cv.width=w;cv.height=h;gl.viewport(0,0,w,h);};
+    window.renderAt=function(t){
+      if(!cv.width||!cv.height)window.setSize(1920,1080);
+      gl.uniform1f(uT,t);gl.uniform2f(uR,cv.width,cv.height);gl.uniform4f(uP,${p.join(',')});
+      gl.drawArrays(gl.TRIANGLES,0,3);
+    };
+    window.__assetId=${JSON.stringify(assetId)};
+    window.__ready=true;
+  })();
+  <\/script></body></html>`;
+}
+
 export async function analyzeAsset(id) {
   const a = await readAsset(id);
   const src = a.scope === 'project'
@@ -460,7 +525,7 @@ export async function analyzeAsset(id) {
     try { media = a.kind === 'video' ? await probeVideo(src) : await probeAudio(src); }
     catch (e) { media = { error: e.message }; }
   }
-  const code = a.code ? checkSceneFragment(a.code.entry) : null;
+  const code = a.code ? checkCodeFragment(a.code) : null;
   const r = a.usageRights || rights(a.license);
   return {
     assetId: id, kind: a.kind, taxonomy: a.taxonomy || null,
@@ -587,7 +652,7 @@ export async function curateAsset({ id, taxonomy = null, quality = null, humanRe
     if (a.kind === 'video' || a.kind === 'audio') {
       if (info.media?.error) throw Object.assign(new Error('media probe failed: ' + info.media.error), { code: 'MEDIA_PROBE_FAILED', applied: false });
     }
-    if (a.code && !info.code?.ok) throw Object.assign(new Error('scene fragment violates the code contract: ' + info.code.violations.join(', ')), { code: 'FRAGMENT_INVALID', applied: false });
+    if (a.code && !info.code?.ok) throw Object.assign(new Error('code fragment violates its contract: ' + info.code.violations.join(', ')), { code: 'FRAGMENT_INVALID', applied: false });
     if (target === 'curated') {
       const enough = Number(a.usage?.count || 0) >= 2 || humanReviewed === true;
       if (!enough) throw Object.assign(new Error('curated requires two successful reuses or human review'), { code: 'QUALITY_GATE', applied: false });
@@ -616,13 +681,34 @@ export async function instantiateAsset({ assetId, projectId, args = {}, expected
     assertRevision(meta.revision, expectedRevision, 'project');
     if (!a.code) throw Object.assign(new Error('asset has no reusable code fragment'), { code: 'NO_CODE', applied: false });
     if (!(a.usageRights?.allowed)) throw Object.assign(new Error(`asset licence ${a.license} is not usable for rendering`), { code: 'RIGHTS_NOT_CONFIRMED', applied: false });
-    const contract = checkSceneFragment(a.code.entry);
-    if (!contract.ok) throw Object.assign(new Error('fragment violates the code contract: ' + contract.violations.join(', ')), { code: 'FRAGMENT_INVALID', applied: false });
-    if (!(await projectFileExists(projectId, 'scene/index.html'))) {
+    const format = a.code.format || 'scene-fragment-v1';
+    const contract = checkCodeFragment(a.code);
+    if (!contract.ok) throw Object.assign(new Error('fragment violates its contract: ' + contract.violations.join(', ')), { code: 'FRAGMENT_INVALID', applied: false });
+    if (format !== 'glsl-fragment-v1' && !(await projectFileExists(projectId, 'scene/index.html'))) {
       throw Object.assign(new Error('scene not built; call scene.build first'), { code: 'NO_SCENE', applied: false });
     }
     const params = { ...(a.code.params || {}), ...(args || {}) };
     const paramsHash = sha256(Buffer.from(JSON.stringify(params)));
+
+    if (format === 'glsl-fragment-v1') {
+      const html = glslSceneHtml(assetId, a.code.entry, params);
+      await writeProjectFile(projectId, 'scene/index.html', html);
+      const spec = JSON.parse(JSON.stringify(meta.spec || {}));
+      spec.sceneMode = 'custom';
+      spec.libraryAssets = (spec.libraryAssets || []).filter(x => x.id !== assetId)
+        .concat({ id: assetId, sha256: a.sha256, params, paramsHash, format, revision: meta.revision });
+      await saveSpec(projectId, spec, `library.instantiate ${assetId}`);
+      const revision = await nextRevision(projectId, `library.instantiate ${assetId}`);
+      await appendDecision(projectId, `[library] instantiated GLSL ${assetId} (${a.sha256.slice(0, 12)}) params ${paramsHash.slice(0, 12)}`);
+      await patchAsset(assetId, { usage: { projects: [...new Set([...(a.usage?.projects || []), projectId])], count: Number(a.usage?.count || 0) + 1 } });
+      await logEvent({ type: 'asset.instantiate', assetId, projectId, revision, detail: { paramsHash, format } });
+      return {
+        projectId, revision, assetId, params, paramsHash, format,
+        note: 'A WebGL2 custom scene was generated from this GLSL fragment. renderAt(t) is deterministic.',
+        nextTools: ['preview.stills', 'scene.validate', 'verify.reproduce']
+      };
+    }
+
     const injection = [
       'window.__libraryFragments=window.__libraryFragments||[];',
       `window.__libraryFragments.push({id:${JSON.stringify(assetId)},fn:${a.code.entry},params:${JSON.stringify(params)}});`,

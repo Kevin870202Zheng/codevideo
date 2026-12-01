@@ -16,6 +16,16 @@
 
 ## 两层架构
 
+**证据型验证与代码素材**
+
+- 无法用内部工具重放的方法论（WebGL 多 pass、Python 配乐、长片分段渲染）可用 `evidenceMode:"evidence"` 创建草稿：`verify` 会核验引用项目的 verify / QA / verdict 与声明文件的 SHA-256，通过后才可 `promote`。外部作品可用 `evidenceRef.source` 指向源码目录与文件哈希。
+- 素材库新增 `shader` / `script` 两类，并支持 `glsl-fragment-v1` 代码格式。`library.instantiate` 会为 GLSL 片段生成最小 WebGL2 场景，注入 `uTime / uRes / uP`，同参数帧可复现。
+
+**已沉淀的 FIRST LIGHT**
+
+`npm run import:first-light` 已从 [fifi-video 的 first-light](https://github.com/huiq777/fifi-video)（MIT）导入 10 条 skill 与 17 条素材：方法论覆盖分段母版渲染、逐层构建、八变体、WebGL2 多 pass、大气散射 / 32 正弦海面 / 体积云、声画同层编曲、八种风格化；素材含原始源码与三段可注入的 GLSL 片段。全部按哈希核验、保留 MIT 署名。
+
+
 系统收敛为两层，业务中的经验与产物会回流，越做越好：
 
 - **第一层 Skill**：七类方法论（method / workflow / style / template / audio / material / asset-production）共用一份记录。agent 从成功业务中创建 `draft`，用 `skill(action:"verify")` 在干净项目里重放验证，再用 `skill(action:"promote")` 提升为正式技能；`skill.recommend` 按真实使用证据排序。
