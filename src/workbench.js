@@ -15,7 +15,7 @@ import { listAssets, flagAsset } from './library.js';
 import { estimateBudget } from './budget.js';
 import { fileExists, safeJoin, previewSizeFor } from './util.js';
 import { readTimeline, editTimeline } from './timeline.js';
-import { listAnnotations, addAnnotation, resolveAnnotation } from './annotations.js';
+import { listAnnotations, addAnnotation, resolveAnnotation, updateAnnotation, deleteAnnotation } from './annotations.js';
 import { setCaptions } from './captions.js';
 import { listVersions, readVersion, restoreVersion } from './versions.js';
 import { renderStills } from './renderer.js';
@@ -136,6 +136,11 @@ async function handleTimelineApi(req, res, p, u, id) {
   const annotationsBase = `/api/projects/${id}/annotations`;
   if (p === annotationsBase && req.method === 'GET') return json(res, await listAnnotations(id));
   if (p === annotationsBase && req.method === 'POST') return json(res, await addAnnotation(id, await readBody(req)));
+  const noteMatch = p.match(new RegExp('^' + annotationsBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/([^/]+)$'));
+  if (noteMatch) {
+    if (req.method === 'PUT') return json(res, await updateAnnotation(id, noteMatch[1], await readBody(req)));
+    if (req.method === 'DELETE') return json(res, await deleteAnnotation(id, noteMatch[1]));
+  }
   return json(res, { error: 'method not allowed', path: p }, 405);
 }
 
@@ -179,6 +184,16 @@ export async function startWorkbench() {
 
       if (p === '/api/materials' && req.method === 'GET') {
         return json(res, { materials: await listSkills({ kind: 'material' }) });
+      }
+
+      const noteApi = p.match(/^\/api\/projects\/([^/]+)\/annotations\/([^/]+)$/);
+      if (noteApi && (req.method === 'PUT' || req.method === 'DELETE')) {
+        try {
+          const result = req.method === 'PUT'
+            ? await updateAnnotation(noteApi[1], noteApi[2], await readBody(req))
+            : await deleteAnnotation(noteApi[1], noteApi[2]);
+          return json(res, result);
+        } catch (e) { return failJson(res, e); }
       }
 
       const audioMatch = p.match(/^\/api\/projects\/([^/]+)\/audio$/);

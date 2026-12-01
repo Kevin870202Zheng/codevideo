@@ -44,7 +44,7 @@ import { verifyRender, readVerify } from './verify.js';
 import { lintProject } from './lint.js';
 import { readTimeline, editTimeline } from './timeline.js';
 import { checkTextLayout } from './layout.js';
-import { addAnnotation, listAnnotations, resolveAnnotation, buildFixCards } from './annotations.js';
+import { addAnnotation, listAnnotations, resolveAnnotation, buildFixCards, updateAnnotation, deleteAnnotation } from './annotations.js';
 import { reproduceRender } from './reproduce.js';
 import { breakdownReference, probeAudio } from './video.js';
 import { setCaptions } from './captions.js';
@@ -185,7 +185,7 @@ const STANDALONE_TOOLS = new Map([
 const WRITE_TOOLS = new Set([
   'project.create', 'project.fork',
   'plan.storyboard', 'plan.propose', 'plan.apply',
-  'spec.set', 'spec.timeline', 'spec.captions', 'feedback.annotate', 'feedback.resolve',
+  'spec.set', 'spec.timeline', 'spec.captions', 'feedback.annotate', 'feedback.resolve', 'feedback.update', 'feedback.delete',
   'scene.build', 'scene.patch',
   'render.start',
   'qa.report',
@@ -882,6 +882,20 @@ export async function registerTools(server) {
     description: 'Turn open time-pinned notes into fix cards: instruction, suggested tools, what must not change, and how to validate. Writes reviews/fixcards.json; does not change the project.',
     inputSchema: { projectId: z.string() }
   }, wrap(async ({ projectId }) => pack(withNext(projectId, await buildFixCards(projectId)))));
+
+  defineTool('feedback.update', {
+    description: 'Edit an OPEN review note (text, scope, region). Resolved/wontfix notes are locked.',
+    inputSchema: {
+      projectId: z.string(), id: z.string(), text: z.string().optional(),
+      scope: z.enum(['visual', 'audio', 'both']).optional(),
+      region: z.union([z.null(), z.object({ x: z.number(), y: z.number() })]).optional()
+    }
+  }, wrap(async (a) => pack(withNext(a.projectId, await updateAnnotation(a.projectId, a.id, a)))));
+
+  defineTool('feedback.delete', {
+    description: 'Delete an OPEN review note. Resolved/wontfix notes are locked.',
+    inputSchema: { projectId: z.string(), id: z.string() }
+  }, wrap(async ({ projectId, id }) => pack(withNext(projectId, await deleteAnnotation(projectId, id)))));
 
   defineTool('feedback.resolve', {
     description: 'Mark a time-pinned note as resolved or wontfix, with the resolution that was applied.',

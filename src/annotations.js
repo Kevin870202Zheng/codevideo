@@ -71,6 +71,48 @@ export async function listAnnotations(projectId, { status = null, since = null }
   };
 }
 
+/**
+ * Open notes stay editable by the human until an agent resolves them. Once
+ * resolved/wontfix the note becomes part of the decision record and is locked.
+ */
+export async function updateAnnotation(projectId, id, patch = {}) {
+  const items = await readAnnotations(projectId);
+  const item = items.find(a => a.id === id);
+  if (!item) throw fail('ANNOTATION_NOT_FOUND', `no annotation ${id}`);
+  if (item.status !== 'open') throw fail('ANNOTATION_LOCKED', 'only open notes can be edited');
+  if (patch.text !== undefined) {
+    const text = String(patch.text || '').trim();
+    if (!text || text.length > 500) throw fail('ANNOTATION_TEXT', 'text must be 1-500 characters');
+    item.text = text;
+  }
+  if (patch.scope !== undefined) {
+    if (!SCOPES.includes(patch.scope)) throw fail('ANNOTATION_SCOPE', 'scope must be visual, audio or both');
+    item.scope = patch.scope;
+  }
+  if (patch.region !== undefined) {
+    if (patch.region == null) item.region = null;
+    else {
+      const x = Number(patch.region.x), y = Number(patch.region.y);
+      if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) throw fail('ANNOTATION_REGION', 'region x and y must be between 0 and 1');
+      item.region = { x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 };
+    }
+  }
+  item.updatedAt = now();
+  await saveAnnotations(projectId, items);
+  await appendDecision(projectId, `[annotation ${id} edited @${item.t}s] ${item.text}`);
+  return { ok: true, projectId, annotation: item };
+}
+
+export async function deleteAnnotation(projectId, id) {
+  const items = await readAnnotations(projectId);
+  const item = items.find(a => a.id === id);
+  if (!item) throw fail('ANNOTATION_NOT_FOUND', `no annotation ${id}`);
+  if (item.status !== 'open') throw fail('ANNOTATION_LOCKED', 'only open notes can be deleted');
+  await saveAnnotations(projectId, items.filter(a => a.id !== id));
+  await appendDecision(projectId, `[annotation ${id} deleted @${item.t}s] ${item.text}`);
+  return { ok: true, projectId, deleted: id, total: items.length - 1 };
+}
+
 export async function resolveAnnotation(projectId, id, { status = 'resolved', resolution = '' } = {}) {
   if (!STATUSES.includes(status) || status === 'open') throw fail('ANNOTATION_STATUS', 'status must be resolved or wontfix');
   const items = await readAnnotations(projectId);

@@ -183,8 +183,33 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .tl-mark.audio{background:#f5a623}
 .tl-mark.both{background:linear-gradient(180deg,#7fd1ff 0 50%,#f5a623 50% 100%)}
 .audnotes{margin-top:6px;display:flex;flex-direction:column;gap:4px}
+.anndots{position:relative;height:26px;margin:10px 0 2px;background:#181c24;border:1px solid var(--line);border-radius:8px}
+.anndot-base{position:absolute;left:4px;right:4px;top:12px;height:1px;background:#2c313d}
+.anndot{position:absolute;top:4px;width:18px;height:18px;margin-left:-9px;border-radius:50%;border:1px solid #7fd1ff;background:#16314a;color:#bfe9ff;font-size:9px;line-height:16px;text-align:center;cursor:pointer;padding:0;z-index:2}
+.anndot:hover{border-color:#fff;transform:scale(1.15)}
+.anndot.near{background:#1b60ff;color:#fff;box-shadow:0 0 0 3px rgba(27,96,255,.25)}
+.anndot span{position:absolute;right:-7px;top:-7px;background:#f5a623;color:#17120a;border-radius:8px;padding:0 4px;font-weight:700;font-size:9px;line-height:13px}
+.anote-actions{margin-left:auto;display:inline-flex;gap:4px}
+.anote-actions button{background:none;border:1px solid #4a3a20;color:#f5c77e;border-radius:5px;font-size:10px;padding:1px 6px;cursor:pointer}
+.anote-actions button:hover{border-color:#f5a623;color:#fff}
+.anote-main{flex:1;cursor:pointer}
+.annmodal{position:fixed;inset:0;z-index:99;background:rgba(5,7,11,.82);backdrop-filter:blur(3px);align-items:center;justify-content:center;border-radius:var(--radius)}
+.annbox{width:min(520px,92%);background:linear-gradient(160deg,#1c2432,#151922);border:1px solid #3d5f8a;border-radius:16px;padding:18px;box-shadow:0 24px 70px rgba(0,0,0,.6)}
+.annboxtop{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px}
+.annboxtop h3{margin:0;font-size:16px;color:#f2f7ff}
+.annmeta{font-size:11px;color:var(--muted);margin-top:3px}
+.annx{font-size:18px;line-height:1;padding:2px 8px}
+.annscopes{display:flex;gap:6px;margin-bottom:10px}
+.annscopes button{flex:1;background:#222a38;border:1px solid #33425c;color:#b9c6da;border-radius:9px;padding:7px 4px;font-size:12px;cursor:pointer}
+.annscopes button.active{background:linear-gradient(100deg,#1b3fa8,#1b60ff);border-color:#4d8cff;color:#fff}
+.annbox textarea{width:100%;resize:vertical;min-height:82px;background:#10151d;border:1px solid #34425a;border-radius:10px;color:#eef2f8;padding:10px 12px;font-size:13px;outline:none}
+.annbox textarea:focus{border-color:#4d8cff}
+.annbox textarea::placeholder{color:#6b778d}
+.annbar{display:flex;align-items:center;gap:8px;margin-top:12px}
+.annhint{flex:1;font-size:11px;color:var(--muted)}
+.annbar .primary{background:linear-gradient(100deg,#1b60ff,#22aef0);border:0;color:#fff;padding:7px 16px;border-radius:9px;cursor:pointer;font-size:12px}
 .notehead{font-size:11px;color:var(--muted);margin:10px 2px 4px}
-.anote{font-size:11px;color:#f5c77e;background:#2a2216;border:1px solid #4a3a20;border-radius:7px;padding:5px 10px;width:fit-content;max-width:100%;cursor:pointer}
+.anote{font-size:11px;color:#f5c77e;background:#2a2216;border:1px solid #4a3a20;border-radius:7px;padding:5px 10px;width:100%;max-width:100%;display:flex;align-items:center;gap:8px}
 .anote:hover{border-color:#f5a623}
 .anote.near{border-color:#f5a623;background:#3a2b16}
 .anote.empty{color:var(--dim);background:transparent;border-style:dashed;cursor:default}

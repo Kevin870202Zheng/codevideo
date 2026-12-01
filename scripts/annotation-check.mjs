@@ -56,9 +56,19 @@ if (!ac || ac.scope !== 'audio' || ac.validate.some(v => v.includes('stills'))) 
 if (!bc || bc.scope !== 'both' || !bc.validate.some(v => v.includes('stills')) || !bc.validate.some(v => v.includes('score'))) fail('both fixcard missing visual or audio validation');
 ok('scope is stored and fix cards validate picture, sound or both accordingly');
 
+// Open notes are editable/deletable; resolved notes are locked.
+const edited = await ann.updateAnnotation(id, audioNote.annotation.id, { text: '热水声晚半拍', scope: 'both', region: { x: 0.3, y: 0.4 } });
+if (edited.annotation.text !== '热水声晚半拍' || edited.annotation.scope !== 'both' || !edited.annotation.region) fail('update did not apply: ' + JSON.stringify(edited.annotation));
+await ann.resolveAnnotation(id, bothNote.annotation.id, { status: 'resolved', resolution: 'done' });
+await expectCode('edit resolved note', () => ann.updateAnnotation(id, bothNote.annotation.id, { text: 'x' }), 'ANNOTATION_LOCKED');
+await expectCode('delete resolved note', () => ann.deleteAnnotation(id, bothNote.annotation.id), 'ANNOTATION_LOCKED');
+const deleted = await ann.deleteAnnotation(id, audioNote.annotation.id);
+if (!deleted.ok) fail('delete open note failed');
+ok('open notes can be edited/deleted; resolved notes are locked');
+
 let list = await ann.listAnnotations(id);
-if (list.counts.open !== 4 || list.items.some(a => a.stale)) fail('list counts or staleness wrong: ' + JSON.stringify(list.counts));
-ok('list shows four open notes, none stale');
+if (list.counts.open !== 2 || list.items.some(a => a.stale)) fail('list counts or staleness wrong: ' + JSON.stringify(list.counts));
+ok('list shows two open notes, none stale');
 
 // The project moves on; the notes should be flagged stale, not silently reattached.
 await store.nextRevision(id, 'an edit');
@@ -71,7 +81,7 @@ if (resolved.annotation.status !== 'resolved' || !resolved.annotation.resolution
 await expectCode('resolve unknown note', () => ann.resolveAnnotation(id, 'an_nope', {}), 'ANNOTATION_NOT_FOUND');
 await expectCode('resolve back to open', () => ann.resolveAnnotation(id, second.annotation.id, { status: 'open' }), 'ANNOTATION_STATUS');
 const after = await ann.listAnnotations(id, { status: 'resolved' });
-if (after.items.length !== 1 || after.counts.open !== 3) fail('resolve bookkeeping wrong');
+if (after.items.length !== 2 || after.counts.open !== 1) fail('resolve bookkeeping wrong');
 const decisions = await fsp.readFile(path.join(store.projectDir(id), 'history/decisions.md'), 'utf8');
 if (!decisions.includes('[annotation@') || !decisions.includes('字幕太小')) fail('decisions.md did not record the note');
 ok('resolve records the outcome; invalid transitions refused; decisions.md updated');
@@ -89,10 +99,20 @@ try {
   // Resolving is the agent's job (MCP feedback.resolve); the workbench has no route for it.
   const res = await post(`${base}/${createdJson.annotation.id}/resolve`, { status: 'wontfix' });
   if (res.status !== 404) fail('workbench must not resolve notes; got HTTP ' + res.status);
-  await ann.resolveAnnotation(id, createdJson.annotation.id, { status: 'wontfix', resolution: 'agent decided' });
+  // Edit and delete while the note is still open.
+  const put = await fetch(`${base}/${createdJson.annotation.id}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'HTTP 改过的点评', scope: 'visual' })
+  });
+  const putJson = await put.json();
+  if (put.status !== 200 || putJson.annotation?.text !== 'HTTP 改过的点评') fail('PUT annotation failed: ' + put.status);
+  const del = await fetch(`${base}/${createdJson.annotation.id}`, { method: 'DELETE' });
+  if (del.status !== 200) fail('DELETE annotation failed: ' + del.status);
+  ok('workbench PUT/DELETE edit and remove open notes');
+  const created2 = await post(base, { t: 1.8, text: '留给 agent 处理的点评' });
+  await ann.resolveAnnotation(id, (await created2.json()).annotation.id, { status: 'wontfix', resolution: 'agent decided' });
   const got = await (await fetch(base)).json();
-  if (got.items.length !== 5 || got.counts.wontfix !== 1) fail('GET annotations wrong: ' + JSON.stringify(got.counts));
-  ok('workbench: create (200), out-of-range (400), resolve refused (404), list; resolution goes through the agent');
+  if (got.items.length !== 4 || got.counts.wontfix !== 1) fail('GET annotations wrong: ' + JSON.stringify(got.counts));
+  ok('workbench: create (200), out-of-range (400), resolve refused (404), edit/delete, list');
 } finally {
   await new Promise(r => server.close(r));
 }

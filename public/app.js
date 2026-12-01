@@ -471,19 +471,16 @@ function renderLivePane(d, pane) {
     pane.innerHTML = `<div class="notice">路径追踪场景需要 WebGPU 逐帧收敛，不提供浏览器实时预览。用「时间轴」看结构，用「QA 与成片」看渲染结果。</div>`;
     return;
   }
-  const editable = spec.sceneMode !== 'custom';
   pane.innerHTML = `
     <div class="card">
       <h2>实时预览 <span class="badge">${esc(d.project.revision)}</span>
         <span style="color:var(--muted);font-size:12px;font-weight:400">浏览器直接调用场景的 renderAt(t)，不经服务端；拖动和播放都是即时的</span></h2>
-      <div class="notice">这是预览，不是导出。画面与导出使用同一套 renderAt，正式成片以 render.start 为准。声音来自已渲染音轨或配乐预览，优先使用成片混音；配乐预览未做响度处理，音量与成片会有差异。${editable ? '<br>标注可选「画面 / 声音 / 画面+声音」：画面批注钉在坐标上，声音批注在播放条下方显示。' : '自定义场景的位置由场景代码决定，这里只能看。'}</div>
+      <div class="notice">这是预览，不是导出。画面与导出使用同一套 renderAt，正式成片以 render.start 为准。声音来自已渲染音轨或配乐预览，优先使用成片混音；配乐预览未做响度处理，音量与成片会有差异。'<br>开启「在画面上标注」后点击画面写点评；一帧可以写多条，处理前都能改或删。'</div>
       <div class="live-stage" id="liveStage"><iframe id="liveFrame" src="/api/projects/${current}/scene?v=${encodeURIComponent(d.project.revision)}" title="scene preview"></iframe>
-        
-        
-        
         <div id="liveNotes"></div>
       </div>
-      <div class="notehead">画面 / 声音点评（点条目跳到该时刻）</div>
+      <div class="anndots" id="liveDots" title="点评分布：一个点代表一个时刻，数字是同一时刻的条数"></div>
+      <div class="notehead">点评 · 未处理的可以改或删，点条目或上方圆点跳到该时刻</div>
       <div id="liveNotesList" class="audnotes"></div>
       <div class="row" style="margin-top:8px">
         <button class="ghost" id="liveAudioBtn">声音：检测中…</button>
@@ -500,14 +497,21 @@ function renderLivePane(d, pane) {
       </div>
       <div class="row" style="margin-top:8px">
         <button class="ghost" id="liveAnnot">在画面上标注：关</button>
-        <select id="liveScope" style="width:auto;padding:5px 9px;font-size:12px">
-          <option value="both">范围：画面 + 声音</option>
-          <option value="visual">范围：仅画面</option>
-          <option value="audio">范围：仅声音</option>
-        </select>
-        <span id="liveAnnotHint" style="color:var(--muted);font-size:12px">开启后点击画面写下这一时刻的意见；所有点评会常驻在下方列表，点条目可跳回</span>
+        <span id="liveAnnotHint" style="color:var(--muted);font-size:12px">开启后点击画面某处，写下这一时刻的意见</span>
       </div>
       <div class="live-shots">${shots.map(id => `<span class="pill" data-shot="${esc(id)}">${esc(id)}</span>`).join('')}</div>
+      <div class="annmodal" id="annModal" style="display:none">
+        <div class="annbox">
+          <div class="annboxtop"><div><h3 id="annTitle">写点评</h3><div id="annMeta" class="annmeta"></div></div><button class="ghost annx" id="annClose">×</button></div>
+          <div class="annscopes">
+            <button data-scope="visual">▣ 仅画面</button>
+            <button data-scope="both" class="active">◈ 画面 + 声音</button>
+            <button data-scope="audio">♪ 仅声音</button>
+          </div>
+          <textarea id="annText" rows="3" placeholder="这一帧想改什么？写得越具体，智能体越好改。"></textarea>
+          <div class="annbar"><span id="annHint" class="annhint"></span><button class="ghost" id="annCancel">取消</button><button class="primary" id="annSave">保存点评</button></div>
+        </div>
+      </div>
     </div>`;
 
   const frame = pane.querySelector('#liveFrame');
@@ -517,24 +521,27 @@ function renderLivePane(d, pane) {
   const time = pane.querySelector('#liveTime');
   const playBtn = pane.querySelector('#livePlay');
   const notesBox = pane.querySelector('#liveNotes');
+  const dotsBox = pane.querySelector('#liveDots');
+  const notesListBox = pane.querySelector('#liveNotesList');
   const annotBtn = pane.querySelector('#liveAnnot');
+  const modal = pane.querySelector('#annModal');
+  const annTitle = pane.querySelector('#annTitle');
+  const annMeta = pane.querySelector('#annMeta');
+  const annText = pane.querySelector('#annText');
+  const annHint = pane.querySelector('#annHint');
   const player = { t: 0, playing: false, raf: 0, last: 0, ready: false, annotMode: false };
+  livePlayer = player;
+  let notes = [];
+  let editingId = null, draftScope = 'both', draftRegion = null, lastListKey = null;
+
   const audioEl = pane.querySelector('#liveAudio');
   const audioBtn = pane.querySelector('#liveAudioBtn');
   const audioInfo = pane.querySelector('#liveAudioInfo');
-  const notesListBox = pane.querySelector('#liveNotesList');
-  const scopeSel = pane.querySelector('#liveScope');
   player.audio = audioEl;
   let audioReady = false;
   api(`/api/projects/${current}/audio`).then(r => {
-    if (!r.available) {
-      audioBtn.textContent = '声音：无音轨';
-      audioInfo.textContent = r.label || '';
-      return;
-    }
-    audioEl.src = r.src;
-    audioEl.loop = true;
-    audioReady = true;
+    if (!r.available) { audioBtn.textContent = '声音：无音轨'; audioInfo.textContent = r.label || ''; return; }
+    audioEl.src = r.src; audioEl.loop = true; audioReady = true;
     audioBtn.textContent = '声音：开（点击静音）';
     audioInfo.textContent = r.label;
     audioBtn.onclick = () => {
@@ -542,24 +549,80 @@ function renderLivePane(d, pane) {
       audioBtn.textContent = audioEl.muted ? '声音：已静音（点击开启）' : '声音：开（点击静音）';
     };
   }).catch(e => { audioBtn.textContent = '声音：读取失败'; audioInfo.textContent = e.message; });
+
   const seekAudio = (t, force) => {
     if (!audioReady) return;
-    try {
-      if (force || Math.abs(audioEl.currentTime - t) > 0.3) audioEl.currentTime = Math.max(0, Math.min(t, audioEl.duration || t));
-    } catch {}
+    try { if (force || Math.abs(audioEl.currentTime - t) > 0.3) audioEl.currentTime = Math.max(0, Math.min(t, audioEl.duration || t)); }
+    catch {}
   };
-  livePlayer = player;
-  let notes = [];
-  api(`/api/projects/${current}/annotations`).then(r => { notes = r.items || []; draw(player.t); }).catch(() => {});
-
+  const clamp01 = v => Math.min(1, Math.max(0, v));
   const shotAt = t => shots.find(id => {
     const x = spec.shots?.[id] || {};
     return t >= Number(x.start ?? 0) && t < Number(x.end ?? dur);
   });
-  const pct = (el, pos) => { el.style.left = (pos.x * 100) + '%'; el.style.top = (pos.y * 100) + '%'; };
-  const snapX = x => (Math.abs(x - 0.5) < 0.01 ? 0.5 : x);
-  const snapY = y => (Math.abs(y - 0.47) < 0.01 ? 0.47 : Math.abs(y - 0.5) < 0.01 ? 0.5 : y);
-  const clamp01 = v => Math.min(1, Math.max(0, v));
+  const groupKey = a => Math.round(a.t * 10) / 10;
+  function grouped() {
+    const m = new Map();
+    for (const a of notes) {
+      const k = groupKey(a);
+      if (!m.has(k)) m.set(k, []);
+      m.get(k).push(a);
+    }
+    return m;
+  }
+
+  function openModal(note, t, region) {
+    editingId = note ? note.id : null;
+    draftScope = note ? (note.scope || 'both') : (draftScope || 'both');
+    draftRegion = note ? note.region : (region || null);
+    annTitle.textContent = note ? '修改点评' : '写点评';
+    annMeta.textContent = `${(note ? note.t : t).toFixed(2)} s · ${draftRegion ? `画面 (${draftRegion.x.toFixed(2)}, ${draftRegion.y.toFixed(2)})` : '声音 / 全画面'}`;
+    annText.value = note ? note.text : '';
+    annHint.textContent = note ? '修改只作用于这条未处理的点评' : '一帧可以写多条；处理前都能改或删';
+    modal.querySelectorAll('.annscopes button').forEach(b => b.classList.toggle('active', b.dataset.scope === draftScope));
+    modal.style.display = 'flex';
+    setTimeout(() => annText.focus(), 30);
+  }
+  function closeModal() { modal.style.display = 'none'; editingId = null; }
+  async function refreshNotes() {
+    const fresh = await api(`/api/projects/${current}/annotations`);
+    notes = fresh.items || [];
+    draw(player.t);
+  }
+  async function saveModal() {
+    const text = annText.value.trim();
+    if (!text) { annText.focus(); toast('点评不能为空'); return; }
+    try {
+      if (editingId) {
+        await api(`/api/projects/${current}/annotations/${encodeURIComponent(editingId)}`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, scope: draftScope, region: draftScope === 'audio' ? null : draftRegion })
+        });
+        toast('点评已修改');
+      } else {
+        await api(`/api/projects/${current}/annotations`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ t: player.t, text, scope: draftScope, region: draftScope === 'audio' ? null : draftRegion })
+        });
+        toast(`点评已记录 @ ${player.t.toFixed(2)} s`);
+      }
+      closeModal();
+      await refreshNotes();
+    } catch (e) { toast(e.message); }
+  }
+
+  modal.querySelectorAll('.annscopes button').forEach(b => b.onclick = () => {
+    draftScope = b.dataset.scope;
+    modal.querySelectorAll('.annscopes button').forEach(x => x.classList.toggle('active', x === b));
+  });
+  pane.querySelector('#annClose').onclick = closeModal;
+  pane.querySelector('#annCancel').onclick = closeModal;
+  pane.querySelector('#annSave').onclick = saveModal;
+  annText.onkeydown = ev => {
+    if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') { ev.preventDefault(); saveModal(); }
+    if (ev.key === 'Escape') closeModal();
+  };
+  modal.onclick = ev => { if (ev.target === modal) closeModal(); };
 
   const draw = t => {
     player.t = Math.min(dur, Math.max(0, t));
@@ -568,39 +631,73 @@ function renderLivePane(d, pane) {
     const shot = shotAt(player.t);
     pane.querySelectorAll('.live-shots .pill').forEach(el => el.classList.toggle('ok', el.dataset.shot === shot));
     const near = a => Math.abs(a.t - player.t) <= 0.6;
+
     notesBox.innerHTML = notes
       .filter(a => a.region && a.scope !== 'audio' && near(a))
       .map(a => `<div class="live-note" title="${esc(a.text)}" style="left:${a.region.x * 100}%;top:${a.region.y * 100}%"></div>`).join('');
-    // Rebuild the list only when notes change; every-frame rebuild would
-    // detach the elements while the human is trying to click one.
-    const listKey = notes.map(a => `${a.id}:${a.status}:${a.t}:${a.scope}:${a.text}`).join('|');
-    if (listKey !== draw._listKey) {
-      draw._listKey = listKey;
+
+    const key = notes.map(a => `${a.id}:${a.status}:${a.t}:${a.scope}:${a.text}`).join('|');
+    if (key !== lastListKey) {
+      lastListKey = key;
+      const g = grouped();
+      dotsBox.innerHTML = [...g.entries()].sort((x, y) => x[0] - y[0]).map(([k, list]) => {
+        const icon = list.some(a => a.scope === 'audio') ? '♪' : '◈';
+        return `<button class="anndot" data-t="${k}" style="left:${(k / dur * 100).toFixed(2)}%" title="${k.toFixed(1)}s · ${list.length} 条点评">${icon}${list.length > 1 ? `<span>${list.length}</span>` : ''}</button>`;
+      }).join('') + '<div class="anndot-base"></div>';
+      dotsBox.querySelectorAll('.anndot').forEach(el => el.onclick = () => {
+        const t0 = Number(el.dataset.t);
+        player.playing = false; playBtn.textContent = '播放';
+        if (audioReady) audioEl.pause();
+        draw(t0); seekAudio(t0, true);
+      });
+      dotsBox.querySelectorAll('.anndot').forEach(el => el.classList.toggle('near', Math.abs(Number(el.dataset.t) - player.t) <= 0.6));
+
       notesListBox.innerHTML = notes.length
         ? notes.slice().sort((a, b) => a.t - b.t).map(a => {
             const label = a.scope === 'audio' ? '声音' : a.scope === 'visual' ? '画面' : '画面+声音';
             const icon = a.scope === 'audio' ? '♪' : a.scope === 'visual' ? '▣' : '◈';
-            return `<div class="anote ${esc(a.status)}" data-jump="${a.t}" title="跳到 ${a.t.toFixed(2)}s">
-              ${icon} <b>${a.t.toFixed(2)}s</b> · ${label} · ${esc(a.text)}${a.status !== 'open' ? ' · ' + esc(a.status) : ''}</div>`;
+            const actions = a.status === 'open'
+              ? `<span class="anote-actions"><button data-edit="${esc(a.id)}">改</button><button data-del="${esc(a.id)}">删</button></span>`
+              : `<span class="pill">${esc(a.status)}</span>`;
+            return `<div class="anote ${esc(a.status)}" data-id="${esc(a.id)}">
+              <span class="anote-main" data-jump="${a.t}" title="跳到 ${a.t.toFixed(2)}s">${icon} <b>${a.t.toFixed(2)}s</b> · ${label} · ${esc(a.text)}</span>
+              ${actions}</div>`;
           }).join('')
-        : '<div class="anote empty">还没有点评。开启「在画面上标注」后点击画面或写一条意见。</div>';
-      notesListBox.querySelectorAll('.anote[data-jump]').forEach(el => el.onclick = () => {
-        const t = Number(el.dataset.jump);
-        player.playing = false; playBtn.textContent = '播放';
-        if (audioReady) audioEl.pause();
-        draw(t); seekAudio(t, true);
-      });
+        : '<div class="anote empty">还没有点评。开启「在画面上标注」后点击画面写一条。</div>';
     }
-    notesListBox.querySelectorAll('.anote[data-jump]').forEach(el => {
-      el.classList.toggle('near', Math.abs(Number(el.dataset.jump) - player.t) <= 0.6);
-    });
+    notesListBox.querySelectorAll('.anote[data-id]').forEach(el => el.classList.toggle('near', near(notes.find(a => a.id === el.dataset.id) || { t: -99 })));
     try {
       const w = frame.contentWindow;
       if (!w || !w.renderAt) return;
       w.renderAt(player.t);
       err.textContent = '';
-    } catch (e) {
-      err.textContent = '预览错误：' + e.message;
+    } catch (e) { err.textContent = '预览错误：' + e.message; }
+  };
+
+  notesListBox.onclick = async ev => {
+    const edit = ev.target.closest('[data-edit]');
+    if (edit) {
+      const note = notes.find(a => a.id === edit.dataset.edit);
+      if (note) openModal(note, note.t, note.region);
+      return;
+    }
+    const del = ev.target.closest('[data-del]');
+    if (del) {
+      const note = notes.find(a => a.id === del.dataset.del);
+      if (!note) return;
+      if (!confirm(`删除 ${note.t.toFixed(2)}s 的点评「${note.text}」？未处理的点评可以删除，已处理的不能。`)) return;
+      try {
+        await api(`/api/projects/${current}/annotations/${encodeURIComponent(note.id)}`, { method: 'DELETE' });
+        toast('点评已删除'); await refreshNotes();
+      } catch (e) { toast(e.message); }
+      return;
+    }
+    const jump = ev.target.closest('[data-jump]');
+    if (jump) {
+      const t = Number(jump.dataset.jump);
+      player.playing = false; playBtn.textContent = '播放';
+      if (audioReady) audioEl.pause();
+      draw(t); seekAudio(t, true);
     }
   };
 
@@ -611,36 +708,23 @@ function renderLivePane(d, pane) {
       if (c) c.style.cssText = 'width:100%;height:100%;display:block;object-fit:contain';
       if (doc) doc.documentElement.style.cssText = 'width:100%;height:100%;overflow:hidden';
       if (doc && doc.body) doc.body.style.cssText = 'margin:0;width:100%;height:100%;overflow:hidden';
-    } catch { /* same origin, never cross-origin here */ }
+    } catch {}
   };
+  frame.onload = () => { fitCanvas(); player.ready = true; draw(player.t); };
 
-  frame.onload = () => {
-    fitCanvas();
-    player.ready = true;
-    draw(player.t);
-  };
-
-  stage.addEventListener('click', async ev => {
+  stage.addEventListener('click', ev => {
     if (!player.annotMode) return;
     const box = stage.getBoundingClientRect();
-    const pos = { x: Math.round(clamp01((ev.clientX - box.left) / box.width) * 1000) / 1000, y: Math.round(clamp01((ev.clientY - box.top) / box.height) * 1000) / 1000 };
-    const scope = scopeSel.value;
-    const where = scope === 'audio' ? '这一时刻的声音' : `画面位置 (${pos.x.toFixed(2)}, ${pos.y.toFixed(2)})`;
-    const text = window.prompt(`在 ${player.t.toFixed(2)} s、${where}写下意见（范围：${scope === 'both' ? '画面+声音' : scope === 'audio' ? '仅声音' : '仅画面'}）`, '');
-    if (!text || !text.trim()) return;
-    try {
-      const r = await api(`/api/projects/${current}/annotations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t: player.t, text: text.trim(), region: scope === 'audio' ? null : pos, scope }) });
-      if (r.ok === false) toast(r.message); else toast(`批注已记录 @ ${r.annotation.t.toFixed(2)} s · ${scope === 'audio' ? '声音' : scope === 'visual' ? '画面' : '画面+声音'}`);
-      const fresh = await api(`/api/projects/${current}/annotations`);
-      notes = fresh.items || [];
-      draw(player.t);
-    } catch (e) { toast(e.message); }
+    const pos = {
+      x: Math.round(clamp01((ev.clientX - box.left) / box.width) * 1000) / 1000,
+      y: Math.round(clamp01((ev.clientY - box.top) / box.height) * 1000) / 1000
+    };
+    openModal(null, player.t, pos);
   });
   annotBtn.onclick = () => {
     player.annotMode = !player.annotMode;
     annotBtn.textContent = `在画面上标注：${player.annotMode ? '开' : '关'}`;
     stage.classList.toggle('annotating', player.annotMode);
-    // Clicks inside an iframe never reach the parent; hand the pointer to the stage.
     frame.style.pointerEvents = player.annotMode ? 'none' : '';
   };
 
@@ -676,9 +760,10 @@ function renderLivePane(d, pane) {
     draw(t); seekAudio(t, true);
   };
   const loopEl = pane.querySelector('#liveLoop');
-  const syncLoop = () => { if (audioReady) audioEl.loop = loopEl.checked; };
-  loopEl.onchange = syncLoop;
+  loopEl.onchange = () => { if (audioReady) audioEl.loop = loopEl.checked; };
   pane.querySelector('#liveStep').onclick = () => { player.playing = false; playBtn.textContent = '播放'; draw(player.t + 1 / 12); };
+
+  api(`/api/projects/${current}/annotations`).then(r => { notes = r.items || []; draw(player.t); }).catch(() => {});
 }
 
 /* ---------- timeline (v0.7) ---------- */
