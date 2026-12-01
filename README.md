@@ -29,6 +29,12 @@
 
 自定义场景用 `code`；规格改动只对 template 场景直接生效，自定义场景的代码若不读 spec，改规格不会改变画面，工具会在返回值里说明。`npm run check:preview` 验证临时预览不污染项目。
 
+## 创作工艺 skill（审美层）
+
+`npm run import:aesthetic` 沉淀了 10 条从公开 MIT motion/screenwriting 框架提炼的工艺 skill，全部走完证据型验证并提升为正式：八步故事圈、色彩脚本、主张-转折-落点、品牌 motion 规则、12 原则的 motion 版、动态文字层级、声音桥 J/L cut、cue sheet 同源编曲、节拍接触表精修循环、导出前审美自检。每条都带可测的 checks（首帧非空、主色 ≤8、退场时长 ≤ 入场 0.6 倍、文字对比度 ≥3:1、静默 1–3s、事实来自 facts 等），而不是一句口号。
+
+配套动作：`plan(story-circle)` 写八步节拍、`plan(color-script)` 写逐镜头色彩脚本、`look(color-script)` 把它转成 lookByShot、`preview(whatif, perBeat:true)` 按 spec.bpm 自动在每个小节中点采样。方法与出处保存在 `vendor/aesthetic-methods/SOURCES.md`，用文件哈希作证据；只吸收方法，未复制任何 prompt 文本或风格资产。`npm run check:aesthetic` 验证。
+
 ## 作品与版本
 
 一个短片是**作品（work）**，每次迭代是它的一个**版本（version）**。每个项目都是一个版本，带 `workId` 与 `versionNo`；同一主题的多次重做在审片台里归到同一部作品，而不是散成几个互不相干的项目。

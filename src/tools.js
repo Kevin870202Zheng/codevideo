@@ -186,14 +186,14 @@ const STANDALONE_TOOLS = new Map([
 
 const WRITE_TOOLS = new Set([
   'project.create', 'project.fork',
-  'plan.storyboard', 'plan.propose', 'plan.apply',
+  'plan.storyboard', 'plan.propose', 'plan.apply', 'plan.story-circle', 'plan.color-script',
   'spec.set', 'spec.timeline', 'spec.captions', 'feedback.annotate', 'feedback.resolve', 'feedback.update', 'feedback.delete',
   'scene.build', 'scene.patch', 'scene.patch-code',
   'render.start',
   'qa.report',
   'deliver.export',
   'feedback.note',
-  'look.set', 'score.set',
+  'look.set', 'look.color-script', 'score.set',
   'director.evidence', 'director.verdict', 'director.fixplan', 'director.compare', 'director.compare_save',
   'skill.apply', 'skill.draft', 'skill.verify', 'skill.promote', 'skill.deprecate',
   'workflow.create', 'workflow.run', 'workflow.resume', 'workflow.publish',
@@ -583,6 +583,49 @@ export async function registerTools(server) {
     inputSchema: { projectId: z.string(), brief: z.string().optional(), variants: z.number().min(1).max(3).optional() }
   }, wrap(async ({ projectId, brief, variants = 3 }) => pack(withNext(projectId, { projectId, ...(await makeStoryboard(projectId, brief, variants)) }))));
 
+  defineTool('plan.story-circle', {
+    description: 'Lay out the eight story-circle beats on the shot timeline. Writes spec.storyCircle with beat/shot/t and does not move shots automatically.',
+    inputSchema: {
+      projectId: z.string(),
+      beats: z.array(z.object({ beat: z.string(), shotId: z.string().optional(), t: z.number().optional(), note: z.string().optional() })).min(1)
+    }
+  }, wrap(async ({ projectId, beats }) => {
+    const meta = await getProject(projectId);
+    const spec = JSON.parse(JSON.stringify(meta.spec || {}));
+    const names = ['you', 'need', 'go', 'search', 'find', 'take', 'return', 'change'];
+    const normalized = beats.map((b, i) => ({
+      beat: names[i] || String(b.beat || i + 1),
+      shotId: b.shotId || null,
+      t: Number(b.t ?? 0),
+      note: String(b.note || '').slice(0, 300)
+    }));
+    spec.storyCircle = normalized;
+    await saveSpec(projectId, spec, 'plan.story-circle');
+    const revision = await nextRevision(projectId, 'plan.story-circle');
+    return pack(withNext(projectId, { projectId, revision, beats: normalized }));
+  }));
+
+  defineTool('plan.color-script', {
+    description: 'Write a scene-by-scene color script (shotId, hue, temp, saturation, reason). Look.apply can consume it later; kept in spec as the single source of truth.',
+    inputSchema: {
+      projectId: z.string(),
+      shots: z.array(z.object({
+        shotId: z.string(), hue: z.string().optional(), temp: z.string().optional(),
+        saturation: z.number().min(0).max(2).optional(), reason: z.string().optional()
+      })).min(1)
+    }
+  }, wrap(async ({ projectId, shots }) => {
+    const meta = await getProject(projectId);
+    const spec = JSON.parse(JSON.stringify(meta.spec || {}));
+    spec.colorScript = shots.map(s => ({
+      shotId: s.shotId, hue: s.hue || '', temp: s.temp || 'neutral',
+      saturation: Number(s.saturation ?? 1), reason: String(s.reason || '').slice(0, 300)
+    }));
+    await saveSpec(projectId, spec, 'plan.color-script');
+    const revision = await nextRevision(projectId, 'plan.color-script');
+    return pack(withNext(projectId, { projectId, revision, shots: spec.colorScript }));
+  }));
+
   defineTool('spec.timeline', {
     description: 'Shot timeline (start/end/duration/text/camera per shot). Without edits or order it reads; with them it writes one revision. Ripple on duration, boundary move via endAt, reorder re-packs from t=0. Shares its code path with the workbench timeline.',
     inputSchema: {
@@ -781,7 +824,8 @@ export async function registerTools(server) {
       height: z.number().min(90).max(1080).optional(),
       compare: z.boolean().optional(),
       checks: z.boolean().optional(),
-      annotationId: z.string().optional().describe('focus the preview on this review note: include its exact time and return a crop of its picture region')
+      annotationId: z.string().optional().describe('focus the preview on this review note: include its exact time and return a crop of its picture region'),
+      perBeat: z.boolean().optional().describe('sample one frame per beat/bar automatically (from spec.bpm) instead of choosing times')
     }
   }, wrap(async (a) => {
     const { result, images } = await whatIf(a.projectId, a);
@@ -1083,6 +1127,22 @@ export async function registerTools(server) {
     if (chosen === undefined) throw Object.assign(new Error('Provide preset or value'), { code: 'SCORE_MISSING' });
     const r = await applySpecChange(projectId, `score.set ${preset || p}`, spec => setPath(spec, p, chosen), Number(meta.spec?.duration || 15) * 0.35);
     return pack(withNext(projectId, { projectId, ...r, path: p, score: chosen }), r.preview);
+  }));
+
+  defineTool('look.color-script', {
+    description: 'Turn spec.colorScript into a declarative look map keyed by shot, so the renderer can apply scene-by-scene palette. Creates a revision.',
+    inputSchema: { projectId: z.string() }
+  }, wrap(async ({ projectId }) => {
+    const meta = await getProject(projectId);
+    const script = meta.spec?.colorScript || [];
+    if (!script.length) throw Object.assign(new Error('no spec.colorScript; call plan.color-script first'), { code: 'NO_COLOR_SCRIPT' });
+    const spec = JSON.parse(JSON.stringify(meta.spec || {}));
+    spec.lookByShot = Object.fromEntries(script.map(s => [s.shotId, {
+      hue: s.hue, temp: s.temp, saturation: s.saturation, reason: s.reason
+    }]));
+    await saveSpec(projectId, spec, 'look.color-script');
+    const revision = await nextRevision(projectId, 'look.color-script');
+    return pack(withNext(projectId, { projectId, revision, shots: Object.keys(spec.lookByShot) }));
   }));
 
   defineTool('score.visualize', {
@@ -1948,6 +2008,7 @@ function facetCounts(items, values) {
     messages: [{ role: 'user', content: { type: 'text', text: [
       `You are iterating on the scene of project ${projectId}. A full render is slow; do not use render.start while experimenting.`,
       'Loop: (1) write a candidate change; (2) call preview(action:"whatif", projectId, code or specEdits, times:[3-5 representative moments], compare:true, checks:true); (3) look at the returned before/after image and the candidate frames; (4) read layoutOk/contrastOk and their violations; (5) adjust and repeat.',
+      'Before drawing, pick a craft skill from the skill library (cr-story-circle-8, cr-color-script, cr-motion-brand-rules, cr-kinetic-type-hierarchy, cr-review-loop, cr-export-audit) and follow its checks. Use plan(action:"story-circle")/plan(action:"color-script") to write the structure into spec, then look(action:"color-script") to apply it.',
       'whatif never writes to the project and creates no revision, so you can try as many candidates as needed. For a custom scene, prefer `patches` [{find,replace}] over resending full code; persist the exact same patches with scene(action:"patch-code"). For a template scene, pass `specEdits`. Keep checks:true so layout, contrast, scene validity, determinism and spec are all checked in the same call.',
       'When the frames are good, persist exactly once with scene(action:"build", mode:"custom", code:...) or spec(action:"set"), then run preview(action:"stills") for a final look and only then render(action:"start").',
       'If layout or contrast checks fail, fix them in the candidate before persisting. Do not ask the human to review every experiment.'

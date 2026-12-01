@@ -102,11 +102,17 @@ async function composeComparison(before, after, width) {
  */
 export async function whatIf(projectId, {
   code = null, patches = [], specEdits = [], times = [], width = 640, height = 360,
-  compare = true, checks = true, annotationId = null
+  compare = true, checks = true, annotationId = null, perBeat = false
 } = {}) {
   const meta = await getProject(projectId);
   const baseSpec = meta.spec || {};
   const dur = Number(baseSpec.duration || 15);
+  if (perBeat && !times.length) {
+    const bpm = Number(baseSpec.bpm || 100);
+    const bar = 240 / bpm;
+    const n = Math.max(2, Math.min(12, Math.floor(dur / bar)));
+    times = Array.from({ length: n }, (_, i) => Number(((i + 0.5) * (dur / n)).toFixed(2)));
+  }
   let reviewNote = null;
   if (annotationId) {
     const all = await readAnnotations(projectId);
@@ -153,7 +159,7 @@ export async function whatIf(projectId, {
       ok: true, projectId, scratchProjectId: sid, revision: meta.revision,
       mode: code ? 'candidate-scene-code' : patches.length ? 'candidate-code-patches' : specEdits.length ? 'candidate-spec' : 'saved-scene',
       patches: patchReport,
-      times: ts, reviewNote, frames: after.map(f => ({ t: f.t, sha256: f.sha256 })),
+      times: ts, perBeat, reviewNote, frames: after.map(f => ({ t: f.t, sha256: f.sha256 })),
       changed: before.length ? after.map((f, i) => before[i]?.sha256 !== f.sha256) : null,
       note: specEdits.length && String(candidateSpec.sceneMode || baseSpec.sceneMode || '') === 'custom'
         ? 'Custom scene code was reused; spec edits only affect the picture if the scene reads spec. Nothing was written.'

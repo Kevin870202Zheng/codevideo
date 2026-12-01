@@ -30,6 +30,8 @@
     "curate": "node scripts/curate-library.mjs",
     "check:works": "node scripts/work-check.mjs",
     "check:preview": "node scripts/preview-check.mjs",
+    "check:aesthetic": "node scripts/aesthetic-check.mjs",
+    "import:aesthetic": "node scripts/aesthetic-import.mjs",
     "check:complete": "node scripts/complete-check.mjs",
     "check:color": "node scripts/color-check.mjs",
     "styles:check": "node scripts/check-styles.mjs"
