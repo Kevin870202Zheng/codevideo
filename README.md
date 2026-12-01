@@ -78,7 +78,7 @@ npm run smoke
 
 ## 工具一览
 
-公开 MCP 面是 **23 个域工具**，每个工具用 `action` 选择动作（`npm run tools` 可打印完整清单并校验 25 个上限）。运行 `npm run tools` 的实时输出是权威来源；下表只列动作名。
+公开 MCP 面是 **25 个域工具**（上限 25），每个工具用 `action` 选择动作（`npm run tools` 可打印完整清单并校验 25 个上限）。运行 `npm run tools` 的实时输出是权威来源；下表只列动作名。
 
 | 域 | 动作（标 * 为写入：产生新 revision） |
 |---|---|
@@ -105,6 +105,8 @@ npm run smoke
 | `material` | list / read / recommend / apply* |
 | `pathtrace` | info / configure*（experimental 后端） |
 | `asset` | add* / list / read / bind* / remove* |
+| `version` | list / read / snapshot* / restore*（恢复会产生新 revision） |
+| `verify` | render / read / layout / reproduce / lint |
 
 调用示例：
 
