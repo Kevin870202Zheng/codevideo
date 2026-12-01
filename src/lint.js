@@ -2,7 +2,7 @@ import { getProject, projectFileExists } from './store.js';
 import { validateSpec } from './schema.js';
 import { validateScene } from './validator.js';
 import { now } from './util.js';
-import { checkTextLayout } from './layout.js';
+import { checkTextLayout, checkTextContrast } from './layout.js';
 
 /**
  * Unified project lint: spec schema + scene structure. Structural errors block
@@ -44,6 +44,10 @@ export async function lintProject(id, { runtime = false } = {}) {
     if (layout.fontError) errors.push({ scope: 'scene', code: 'FONT_LOAD_FAILED', message: layout.fontError });
     for (const v of layout.violations || []) {
       errors.push({ scope: 'scene', code: 'TEXT_OVERFLOW', t: v.t, message: `${v.edge} edge by ${v.over}px at t=${v.t}s: "${v.text}"` });
+    }
+    const contrast = await checkTextContrast(id);
+    for (const v of contrast.violations || []) {
+      warnings.push({ scope: 'scene', code: 'TEXT_LOW_CONTRAST', t: v.t, message: `contrast ${v.ratio}:1 at t=${v.t}s${v.outlined ? '' : ' (no outline)'}: "${v.text}" — below 3:1; add titleStyle.outline or darken the background` });
     }
   }
 
