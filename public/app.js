@@ -479,9 +479,6 @@ function renderLivePane(d, pane) {
       <div class="live-stage" id="liveStage"><iframe id="liveFrame" src="/api/projects/${current}/scene?v=${encodeURIComponent(d.project.revision)}" title="scene preview"></iframe>
         <div id="liveNotes"></div>
       </div>
-      <div class="anndots" id="liveDots" title="点评分布：一个点代表一个时刻，数字是同一时刻的条数"></div>
-      <div class="notehead">点评 · 未处理的可以改或删，点条目或上方圆点跳到该时刻</div>
-      <div id="liveNotesList" class="audnotes"></div>
       <div class="row" style="margin-top:8px">
         <button class="ghost" id="liveAudioBtn">声音：检测中…</button>
         <audio id="liveAudio" preload="auto"></audio>
@@ -491,10 +488,13 @@ function renderLivePane(d, pane) {
       <div class="live-bar">
         <button id="livePlay">播放</button>
         <button class="ghost" id="liveStep">下一帧 +1/12</button>
-        <input id="liveScrub" type="range" min="0" max="${dur}" step="0.01" value="0">
+        <div class="live-trackwrap"><div class="anndots" id="liveDots" style="display:none" title="点评分布：一个点代表一个时刻，数字是同一时刻的条数"></div>
+          <input id="liveScrub" type="range" min="0" max="${dur}" step="0.01" value="0"></div>
         <span id="liveTime" class="live-time">0.00 / ${dur.toFixed(2)} s</span>
         <label style="font-size:12px;color:var(--muted)"><input type="checkbox" id="liveLoop" checked style="width:auto"> 循环</label>
       </div>
+      <div class="notehead" id="liveNoteHead" style="display:none">点评 · 未处理的可以改或删，点条目或播放条上的圆点跳到该时刻</div>
+      <div id="liveNotesList" class="audnotes" style="display:none"></div>
       <div class="row" style="margin-top:8px">
         <button class="ghost" id="liveAnnot">在画面上标注：关</button>
         <span id="liveAnnotHint" style="color:var(--muted);font-size:12px">开启后点击画面某处，写下这一时刻的意见</span>
@@ -523,6 +523,7 @@ function renderLivePane(d, pane) {
   const notesBox = pane.querySelector('#liveNotes');
   const dotsBox = pane.querySelector('#liveDots');
   const notesListBox = pane.querySelector('#liveNotesList');
+  const noteHead = pane.querySelector('#liveNoteHead');
   const annotBtn = pane.querySelector('#liveAnnot');
   const modal = pane.querySelector('#annModal');
   const annTitle = pane.querySelector('#annTitle');
@@ -639,10 +640,15 @@ function renderLivePane(d, pane) {
     const key = notes.map(a => `${a.id}:${a.status}:${a.t}:${a.scope}:${a.text}`).join('|');
     if (key !== lastListKey) {
       lastListKey = key;
+      const hasNotes = notes.length > 0;
+      dotsBox.style.display = hasNotes ? '' : 'none';
+      noteHead.style.display = hasNotes ? '' : 'none';
+      notesListBox.style.display = hasNotes ? '' : 'none';
       const g = grouped();
       dotsBox.innerHTML = [...g.entries()].sort((x, y) => x[0] - y[0]).map(([k, list]) => {
         const icon = list.some(a => a.scope === 'audio') ? '♪' : '◈';
-        return `<button class="anndot" data-t="${k}" style="left:${(k / dur * 100).toFixed(2)}%" title="${k.toFixed(1)}s · ${list.length} 条点评">${icon}${list.length > 1 ? `<span>${list.length}</span>` : ''}</button>`;
+        const ratio = Math.max(0, Math.min(1, k / dur));
+        return `<button class="anndot" data-t="${list[0].t}" style="left:calc(8px + (100% - 16px) * ${ratio.toFixed(6)})" title="${list[0].t.toFixed(2)}s · ${list.length} 条点评">${icon}${list.length > 1 ? `<span>${list.length}</span>` : ''}</button>`;
       }).join('') + '<div class="anndot-base"></div>';
       dotsBox.querySelectorAll('.anndot').forEach(el => el.onclick = () => {
         const t0 = Number(el.dataset.t);
@@ -663,7 +669,7 @@ function renderLivePane(d, pane) {
               <span class="anote-main" data-jump="${a.t}" title="跳到 ${a.t.toFixed(2)}s">${icon} <b>${a.t.toFixed(2)}s</b> · ${label} · ${esc(a.text)}</span>
               ${actions}</div>`;
           }).join('')
-        : '<div class="anote empty">还没有点评。开启「在画面上标注」后点击画面写一条。</div>';
+        : '';
     }
     notesListBox.querySelectorAll('.anote[data-id]').forEach(el => el.classList.toggle('near', near(notes.find(a => a.id === el.dataset.id) || { t: -99 })));
     try {
