@@ -74,7 +74,7 @@ npm run smoke
 
 工作台是审片台（见上文「人机分工」）：项目列表、播放与预览、画面批注、批准交付为人可操作的部分，其余只读。
 
-工作台 UI 参考 [即梦 AI](https://jimeng.jianying.com/ai-tool/home) 的视觉语言重构：深色近黑底、顶部渐变横幅、图标侧栏、居中创作框 + 快捷 chips + 项目卡片瀑布流；详情页保留分镜 / 规格 / QA / 导演审阅 / 决策记录全部能力，仅做了卡片化与状态徽章化。仅为风格借鉴，未使用其任何素材或代码。
+工作台 UI 参考 [即梦 AI](https://jimeng.jianying.com/ai-tool/home) 的视觉语言重构：深色近黑底、顶部渐变横幅、图标侧栏、居中输入框（生成的提示词复制给智能体，本身不创作）+ 项目卡片瀑布流；详情页保留分镜 / 规格 / QA / 导演审阅 / 决策记录全部能力，仅做了卡片化与状态徽章化。仅为风格借鉴，未使用其任何素材或代码。
 
 ## 工具一览
 
@@ -92,7 +92,7 @@ npm run smoke
 | `render` | estimate / start* / status |
 | `qa` | report* / diff / beauty / matrix |
 | `deliver` | export*（需人工 token）/ manifest |
-| `feedback` | note* |
+| `feedback` | annotate*（画面批注）/ annotations / fixcards / resolve*（回写处理结果）/ note* |
 | `look` | presets / set* |
 | `score` | set* / preview |
 | `brand` | save* / load / list / apply* |
@@ -112,7 +112,7 @@ npm run smoke
 { "tool": "scene", "arguments": { "action": "build", "projectId": "p_...", "mode": "template" } }
 ```
 
-**旧的点号名仍然可用**，不会被 tools/list 广告：`scene.build` 会被别名桥接到 `scene` 的 `build` 动作；`brand.memory`、`director.taste` 分别桥接到 `brand`、`taste`。新代码与新文档只用域工具名。
+**旧的点号名仍然可用**，不会被 tools/list 广告：`scene(action:"build")` 会被别名桥接到 `scene` 的 `build` 动作；`brand(action:"memory")`、`director(action:"taste")` 分别桥接到 `brand`、`taste`。新代码与新文档只用域工具名。
 
 ### 写入守卫（v0.5）
 
@@ -123,7 +123,7 @@ npm run smoke
 | `expectedRevision` | 与项目当前 revision 不符时返回 `REVISION_CONFLICT`，不写入，并返回 `currentRevision` |
 | `requestId` | 幂等键（`[A-Za-z0-9_.:-]{1,80}`）。同一项目内重复使用会返回缓存结果，带 `replayed:true, applied:false`，不会产生第二个 revision |
 
-- 成功写入返回 `applied:true`；参数校验失败、revision 冲突返回 `applied:false`；处理中途失败返回 `applied:"unknown"`（可能已部分写入，需重新 `project.get` 确认）。
+- 成功写入返回 `applied:true`；参数校验失败、revision 冲突返回 `applied:false`；处理中途失败返回 `applied:"unknown"`（可能已部分写入，需重新 `project(action:"get")` 确认）。
 - 幂等缓存存放在项目目录 `history/requests/<requestId>.json`，不缓存帧预览图。
 
 MCP Resources：`video://styles`、`video://styles/{id}`、`video://projects/{id}/spec`、`video://projects/{id}/qa`、`video://projects/{id}/review`（人提的待处理批注与修复卡）、`video://director/rubric`、`video://director/ai-tells`、`video://director/benchmarks`。
@@ -131,27 +131,34 @@ MCP Prompts：`brief-to-spec`、`review-qa`、`apply-review`（逐条处理人�
 
 ## 推荐调用顺序
 
+智能体按下面的闭环工作。人只在画面上点评并批准，不直接改项目。
+
 ```
 project(action:"create")
   → style(action:"recommend") → style(action:"read")
-  → plan(action:"storyboard")       （人工确认分镜与三种讲法）
+  → plan(action:"storyboard")       （与人在对话中确认分镜与三种讲法）
   → reference(action:"extract", apply:true)（可选：抓品牌官网配色/字体）
   → look(action:"set") / score(action:"set")（声明式美术与配乐，独立于场景代码）
   → score(action:"preview")         （先听配乐）
   → scene(action:"build", mode:"template"|"custom")
   → preview(action:"stills")        （看图）
-  → render(action:"estimate")       （人工确认耗时）
+  → render(action:"estimate")       （先估耗时，告知人）
   → render(action:"start") → render(action:"status")
   → qa(action:"report") → qa(action:"beauty")（机器验收，先排除“坏了”）
   → director(action:"evidence") → director(action:"review")（独立导演在全新上下文判“好不好”）
-  → director(action:"verdict")      （结构化评审；人类仍拥有最终裁决）
+  → director(action:"verdict")      （结构化评审）
   → taste(action:"load") → director(action:"fixplan")（品味约束 + 最多 3 张修复卡）
-  → spec(action:"set") / scene(action:"patch") / look(action:"set") / score(action:"set")（精修，只重渲受影响镜头）
+  → 人在工作台成片上标注（时间、位置、意见）
+  → feedback(action:"annotations") → feedback(action:"fixcards")（读取待处理批注与修复卡）
+  → spec(action:"set") / scene(action:"patch") / look(action:"set") / score(action:"set")（最小改动，只重渲受影响镜头）
+  → render(action:"start") → qa(action:"report")
   → director(action:"scope_diff")   （证明修复范围外像素未变）
-  → director(action:"compare")      （两个 revision 并排 head-to-head，只有 winner 进入下一轮）
   → qa(action:"diff")               （证明改动是局部的）
-  → 工作台点击批准 → deliver(action:"export", approvalToken)
+  → feedback(action:"resolve")      （逐条回写处理结果）
+  → 人在工作台批准 → deliver(action:"export", approvalToken)
 ```
+
+也可以直接使用 MCP 资源 `video://projects/{id}/review` 与提示词 `apply-review` 处理待办批注。
 
 `deliver` 的 `export` 动作**必须**带人工在工作台批准的 `approvalToken`，机器不能自行交付。
 
@@ -170,9 +177,9 @@ window.renderAt = (t) => { /* 只依赖 t，画一帧 */ };
 
 - **禁止** `Math.random()`、`Date.now()`、`performance.now()`、`requestAnimationFrame()`、CSS `animation/transition`；用带种子 PRNG（如 `mulberry32`）。
 - 场景可用 Canvas 2D 或 WebGL（全屏 GLSL / raymarching）；WebGL 场景的 Look 层使用 CSS 滤镜近似，具体材质、景深和光照由场景 shader 负责。
-- 使用 `data-shot` / 语义锚点注释 `# @shot:s01 @el:scene:begin` … `end`，`scene.patch` 才能只替换某镜头函数体。
+- 使用 `data-shot` / 语义锚点注释 `# @shot:s01 @el:scene:begin` … `end`，`scene(action:"patch")` 才能只替换某镜头函数体。
 - 可选导出 `window.__audioEvents = [{t,type:'kick'|'hat'|'bass',dur,gain,freq}]`，渲染器会据此合成 WAV。
-- `scene.validate` 做静态 + 双次渲染哈希校验；不通过则不进入渲染。
+- `scene(action:"validate")` 做静态 + 双次渲染哈希校验；不通过则不进入渲染。
 
 ## 美术层与配乐层（P0–P2）
 
@@ -196,47 +203,47 @@ window.renderAt = (t) => { /* 只依赖 t，画一帧 */ };
 }
 ```
 
-- Look 在 `renderAt(t)` 之后统一施加：soft-light 调色、bloom、halation、色散、景深、颗粒、暗角、虚拟摄影机。`look.set` 四个预设：`cinematic / clean / noir / gold`。`look.shader` 可开启可选 WebGL pass：`dream / wave / glitch`。
+- Look 在 `renderAt(t)` 之后统一施加：soft-light 调色、bloom、halation、色散、景深、颗粒、暗角、虚拟摄影机。`look(action:"set")` 四个预设：`cinematic / clean / noir / gold`。`look.shader` 可开启可选 WebGL pass：`dream / wave / glitch`。
 - Score 编译成确定性立体声事件：pad / kick / snare / bass / hat / shaker / arp / pluck / sweep / impact，带混响、侧链、饱和、M/S 展宽，two-pass loudnorm 到目标 LUFS。`align:"bar"` 把切点吸附到节拍网格。
-- `render.start` 的 `profile.quality:"high"` 开启 2× 超采样，`profile.motionBlur:true` 开启 3 帧运动模糊。
-- 工作台 QA 页提供动态预览（480p/12fps）、波形图和可听音轨；`qa.beauty` 给出亮度/对比度/饱和度/画面变化度/节拍对齐的启发式建议。
-- `brand.memory` 把审过的 look + score 按品牌存到 `_brandMemory.json`，下一条片直接 `apply`。
-- `reference.extract` 从品牌官网抓配色和字体，生成 look/score 初稿；`samples.list` 列出代码生成的 CC0 音效库。
+- `render(action:"start")` 的 `profile.quality:"high"` 开启 2× 超采样，`profile.motionBlur:true` 开启 3 帧运动模糊。
+- 工作台 QA 页提供动态预览（480p/12fps）、波形图和可听音轨；`qa(action:"beauty")` 给出亮度/对比度/饱和度/画面变化度/节拍对齐的启发式建议。
+- `brand(action:"memory")` 把审过的 look + score 按品牌存到 `_brandMemory.json`，下一条片直接 `apply`。
+- `reference(action:"extract")` 从品牌官网抓配色和字体，生成 look/score 初稿；`samples(action:"list")` 列出代码生成的 CC0 音效库。
 
 ## 导演审阅（Director）
 
-产品不内置审美模型。`director.evidence` 从成片生成证据包（静音钩子表、分镜抽样、360px 手机表、每个切点的逐帧条、波形、机器 QA 与 brief）；`director.review` 返回 critic brief、vendored rubric 和空白 verdict；连接的智能体在**全新上下文**里填写，`director.verdict` 再写回项目。工作台「导演审阅」页直接展示结论、九轴评分和带时间码的问题清单。
+产品不内置审美模型。`director(action:"evidence")` 从成片生成证据包（静音钩子表、分镜抽样、360px 手机表、每个切点的逐帧条、波形、机器 QA 与 brief）；`director(action:"review")` 返回 critic brief、vendored rubric 和空白 verdict；连接的智能体在**全新上下文**里填写，`director(action:"verdict")` 再写回项目。工作台「导演审阅」页直接展示结论、九轴评分和带时间码的问题清单。
 
-九轴：hook / clarity / readability / motion / rhythm / composition / continuity / truth / sound。通过线是每轴 ≥8 且无 P0。发现必须标 `MEASURED` 或 `INTERPRETED` 与置信度。修正每轮最多 3 处，并用 `qa.diff` 证明范围外像素未变；“原版更好”是合法结论。人类批准仍然是导出的唯一门禁，但工作台会在存在 P0 或 `ship:false` 时显示警告。
+九轴：hook / clarity / readability / motion / rhythm / composition / continuity / truth / sound。通过线是每轴 ≥8 且无 P0。发现必须标 `MEASURED` 或 `INTERPRETED` 与置信度。修正每轮最多 3 处，并用 `qa(action:"diff")` 证明范围外像素未变；“原版更好”是合法结论。人类批准仍然是导出的唯一门禁，但工作台会在存在 P0 或 `ship:false` 时显示警告。
 
-`director.taste` 把 owner 审过的「保留 / 避免 / benchmark / accent / 禁用默认」存成项目或品牌档案，下次 `director.review` 自动注入，critic 必须先尊重它。`director.fixplan` 从 findings 生成最多 3 张修复卡：时间码范围、不可改项、禁止的捷径、可衡量的目标、验证方式；`director.scope_diff` 对比两个 revision 的帧哈希，证明范围外 changedFrames = 0。
+`director(action:"taste")` 把 owner 审过的「保留 / 避免 / benchmark / accent / 禁用默认」存成项目或品牌档案，下次 `director(action:"review")` 自动注入，critic 必须先尊重它。`director(action:"fixplan")` 从 findings 生成最多 3 张修复卡：时间码范围、不可改项、禁止的捷径、可衡量的目标、验证方式；`director(action:"scope_diff")` 对比两个 revision 的帧哈希，证明范围外 changedFrames = 0。
 
-`director.compare` 把两个 revision 做成左右并排的钩子表/分镜表/手机表 + 机器摘要 + 对比 brief，交给全新上下文的 critic 二选一；`director.compare_save` 记录 winner 与 trade-offs，只有 winner 进入下一轮修复。`director.benchmarks` 提供按技法/类型命名的方向预设（clock、continuity、register、镜头长度、accent、声音），命名不引用在世艺术家；benchmark 写进品味档案后，`director.review` 会把对应 dials 一起注入。`director.taste(bind)` 把项目绑定到品牌 key，品牌档案即自动套用。
+`director(action:"compare")` 把两个 revision 做成左右并排的钩子表/分镜表/手机表 + 机器摘要 + 对比 brief，交给全新上下文的 critic 二选一；`director(action:"compare_save")` 记录 winner 与 trade-offs，只有 winner 进入下一轮修复。`director(action:"benchmarks")` 提供按技法/类型命名的方向预设（clock、continuity、register、镜头长度、accent、声音），命名不引用在世艺术家；benchmark 写进品味档案后，`director(action:"review")` 会把对应 dials 一起注入。`director(action:"taste", bind)` 把项目绑定到品牌 key，品牌档案即自动套用。
 
-Rubric 来自三份 MIT 项目，已 vendored 到 `vendor/director-skills/` 并在 `deliver.manifest` 中署名：
+Rubric 来自三份 MIT 项目，已 vendored 到 `vendor/director-skills/` 并在 `deliver(action:"manifest")` 中署名：
 [win4r/video-director](https://github.com/win4r/video-director)、
 [SnazzyGaz/creative-director](https://github.com/SnazzyGaz/creative-director)、
 [thenguyentrong/pro-video-editing](https://github.com/thenguyentrong/pro-video-editing)。
 
 ## 方法层（P1）
 
-创意方法是可复用的一等资产，不是 prompt 字符串。`method.apply` 会把方法绑定进 `spec.methods` 与对应字段（如 `hook`、`matchCut`、`facts`），产生新 revision；template 编译器直接消费 `hook`（前三秒承诺/CTA）与 `matchCut`（贯穿切点的金色环），其余方法返回下一步工具建议。帧缓存指纹已纳入方法相关 spec 字段，方法变化会让缓存失效。
+创意方法是可复用的一等资产，不是 prompt 字符串。`method(action:"apply")` 会把方法绑定进 `spec.methods` 与对应字段（如 `hook`、`matchCut`、`facts`），产生新 revision；template 编译器直接消费 `hook`（前三秒承诺/CTA）与 `matchCut`（贯穿切点的金色环），其余方法返回下一步工具建议。帧缓存指纹已纳入方法相关 spec 字段，方法变化会让缓存失效。
 
-方法库默认 15 个：`hook-3s`、`cinematic-no-text`、`one-idea-turn-payoff`、`three-structures`、`facts-trace`、`graybox-stills`、`procedural-primitive`、`material-bake`、`look-apply`、`match-cut-ring`、`score-arc`、`silence-before-payoff`、`test-matrix`、`scope-diff`、`variant-export`。库文件在工作区 `_methodLibrary.json`，可直接编辑；新增内置方法会自动合并到旧库。工作台新增「方法」页，可按类别筛选并对当前项目应用方法。
+方法库默认 15 个：`hook-3s`、`cinematic-no-text`、`one-idea-turn-payoff`、`three-structures`、`facts-trace`、`graybox-stills`、`procedural-primitive`、`material-bake`、`look-apply`、`match-cut-ring`、`score-arc`、`silence-before-payoff`、`test-matrix`、`scope-diff`、`variant-export`。库文件在工作区 `_methodLibrary.json`，可直接编辑；新增内置方法会自动合并到旧库。工作台「方法」页只读展示方法库，按类别筛选；应用方法由智能体通过 `method(action:"apply")` 完成。
 
 详细背景见 [技术路径可行性研究-创意方法层.md](./技术路径可行性研究-创意方法层.md)。
 
 ## 工作流层（P2）
 
-工作流是一组有序步骤，每步调用现有工具；`${input}` 占位符在运行时注入。工作流由智能体通过 MCP 调用；工作台的工作流页只读展示。`workflow.run` 返回 `jobId` 后立即在后台执行，状态与每步输出持久化到 `_workflowJobs/`，重启不丢。内置模板：`product-launch-v2`、`explainer-v2`、`social-cutdown-v2`。工作流在 `human.gate` 处暂停，用 `workflow.resume` 继续；发布后的工作流进入 `_workflowLibrary.json`，可跨项目复用。工作台「工作流」页可填片名/brief 直接运行并轮询状态。
+工作流是一组有序步骤，每步调用现有工具；`${input}` 占位符在运行时注入。工作流由智能体通过 MCP 调用；工作台的工作流页只读展示。`workflow(action:"run")` 返回 `jobId` 后立即在后台执行，状态与每步输出持久化到 `_workflowJobs/`，重启不丢。内置模板：`product-launch-v2`、`explainer-v2`、`social-cutdown-v2`。工作流在 `human.gate` 处暂停，用 `workflow(action:"resume")` 继续；发布后的工作流进入 `_workflowLibrary.json`，可跨项目复用。工作台「工作流」页只读展示工作流与运行状态。
 
 ## 材质层（M1）
 
-`src/materials.js` 提供三套程序化 OpenPBR/MaterialX 配方：`skin-sss`、`cloth-sheen`、`wet-asphalt-lagarde`。每套配方包含参数、步骤、GLSL 参考实现、检查项、预算与来源。`material.apply` 把配方写入 `spec.materials`，帧缓存与预算估算都会纳入材质变更；manifest 记录材质库与配方来源。`examples/material-recipes.html` 是单帧验收场景。
+`src/materials.js` 提供三套程序化 OpenPBR/MaterialX 配方：`skin-sss`、`cloth-sheen`、`wet-asphalt-lagarde`。每套配方包含参数、步骤、GLSL 参考实现、检查项、预算与来源。`material(action:"apply")` 把配方写入 `spec.materials`，帧缓存与预算估算都会纳入材质变更；manifest 记录材质库与配方来源。`examples/material-recipes.html` 是单帧验收场景。
 
 ## 离线路径追踪层（M2）
 
-`src/pathtrace.js` 接入 MuTracer 0.4.0：`pathtrace.info` 检查运行时，`pathtrace.configure` 设置 `spec.pathtrace`（samples / previewSamples / bounces / seed / denoiser / backend），`scene.build(mode:"pathtrace")` 生成 WebGPU/WebGL2 路径追踪场景。每帧调用 `converge({samples, sampleSequenceOffset})` 确定性收敛；帧缓存按 spp/seed/denoiser/材质版本分区。`budget.estimate` 标记为离线渲染并给出小时级估算。WebGPU 上用 OIDN 去噪；无 WebGPU 时降级 WebGL 2 + JNLM。路径追踪场景使用系统 Chrome（channel `chrome`）渲染 —— Playwright 自带 headless shell 无法合成 WebGPU/WebGL 画布，截图会挂起。验收项目 `p_mx2yl07bfdfa70/r005`：WebGPU + OIDN，三次同帧像素哈希一致，QA pass 100，导演 `ship=true`（后端验收通过，非照片级成片）。
+`src/pathtrace.js` 接入 MuTracer 0.4.0：`pathtrace(action:"info")` 检查运行时，`pathtrace(action:"configure")` 设置 `spec.pathtrace`（samples / previewSamples / bounces / seed / denoiser / backend），`scene(action:"build", mode:"pathtrace")` 生成 WebGPU/WebGL2 路径追踪场景。每帧调用 `converge({samples, sampleSequenceOffset})` 确定性收敛；帧缓存按 spp/seed/denoiser/材质版本分区。`budget(action:"estimate")` 标记为离线渲染并给出小时级估算。WebGPU 上用 OIDN 去噪；无 WebGPU 时降级 WebGL 2 + JNLM。路径追踪场景使用系统 Chrome（channel `chrome`）渲染 —— Playwright 自带 headless shell 无法合成 WebGPU/WebGL 画布，截图会挂起。验收项目 `p_mx2yl07bfdfa70/r005`：WebGPU + OIDN，三次同帧像素哈希一致，QA pass 100，导演 `ship=true`（后端验收通过，非照片级成片）。
 
 `spec.pathtrace.scene = "rainy-night"` 可切换到 M3 雨夜路口场景：湿沥青水洼、霓虹区域光、行人/出租车/雨幕、薄透镜 DOF，全部程序化。验收项目 `p_mx30ftz8a359a9/r005`：QA pass 100、确定性 true，导演 `one-more-pass` —— 材质项从 P0 降为 P1，剩余 P1 是程序化人物尚未达到照片级。
 
@@ -245,30 +252,30 @@ Rubric 来自三份 MIT 项目，已 vendored 到 `vendor/director-skills/` 并�
 v0.5 起明确区分两条渲染路线：
 
 - **主链**：`scene(action:"build", mode:"template"|"custom")` → Chromium 逐帧 `renderAt(t)` → FFmpeg。默认路径，`scene` 的默认 `mode` 就是 `template`。
-- **实验后端**：`pathtrace` 域（MuTracer）、`scene.build(mode:"pathtrace")`、glTF 人物通道与方案 B 的 `THREESync` 动态场景。它们不进入默认路径，工具描述里标 `[experimental]`，接口可能随版本变化；使用时需要系统 Chrome 与 WebGPU/WebGL2。
+- **实验后端**：`pathtrace` 域（MuTracer）、`scene(action:"build", mode:"pathtrace")`、glTF 人物通道与方案 B 的 `THREESync` 动态场景。它们不进入默认路径，工具描述里标 `[experimental]`，接口可能随版本变化；使用时需要系统 Chrome 与 WebGPU/WebGL2。
 
 实验后端不参与主链回归：`npm run smoke` 只跑 template + custom 主链，不依赖 MuTracer。
 
-`"rainy-night-woman"` 是原创雨夜撑伞女人近景，验收项目同为 `p_mx30ftz8a359a9`：受限许可的 iStock 参考图只注册为溯源素材、未绑定渲染；后续通过 `asset.add/bind` 接入 Poly Haven 的 CC0 夜间街道 HDRI 与沥青三张 PBR 贴图，终版 `r017` QA pass 100、确定性 true，导演 `one-more-pass`（P1：人物几何与伞柄连接）。
+`"rainy-night-woman"` 是原创雨夜撑伞女人近景，验收项目同为 `p_mx30ftz8a359a9`：受限许可的 iStock 参考图只注册为溯源素材、未绑定渲染；后续通过 `asset(action:"add")` / `asset(action:"bind")` 接入 Poly Haven 的 CC0 夜间街道 HDRI 与沥青三张 PBR 贴图，终版 `r017` QA pass 100、确定性 true，导演 `one-more-pass`（P1：人物几何与伞柄连接）。
 
 ## 素材层（agent-supplied assets）
 
-智能体可通过 `asset.add` 提供素材：参考图、HDRI、PBR 贴图、glTF 模型、音频或文档。支持 `dataBase64` 内联字节或 `http(s)` URL 抓取，可指定项目级或 workspace 级作用域。每条素材都写入 `_assetLibrary.json`，记录 `source / license / author / notes / bytes / sha256`；项目级素材同时写入 `spec.assets` 并产生新 revision。
+智能体可通过 `asset(action:"add")` 提供素材：参考图、HDRI、PBR 贴图、glTF 模型、音频或文档。支持 `dataBase64` 内联字节或 `http(s)` URL 抓取，可指定项目级或 workspace 级作用域。每条素材都写入 `_assetLibrary.json`，记录 `source / license / author / notes / bytes / sha256`；项目级素材同时写入 `spec.assets` 并产生新 revision。
 
-`asset.list` / `asset.read` 查看溯源与许可等级，`asset.bind(projectId, assetId, target)` 绑定槽位。许可门禁：未声明许可证、专有/禁止商用等受限素材**默认禁止绑定渲染**，需 `rightsConfirmed:true`（仅应在人工确认授权后使用）。`environment` 槽位接受 HDRI：文件复制到 `scene/assets/`，再嵌入场景 HTML 的 data URL（Chrome 不允许 `file://` 页面 `fetch()` 同级文件），重建路径追踪场景后生效。`ground` 槽位用 `channel=albedo|roughness|normal` 接入 PBR 贴图。`character` 槽位接受 glTF/GLB：由 `src/gltf-bridge.bundle.js`（Three.js GLTFLoader + MuTracer UMD 的 `THREESync`）逐帧同步并做骨骼蒙皮；`prop` 槽位用 `anchor` 指定骨骼（如 `RightHand`），道具每帧跟随手部世界变换。`spec.pathtrace.animation`（clip / timeScale / loop / startOffset）决定时间映射并进入帧缓存指纹与 manifest；`qa.report` 新增运动帧比例指标。方案 B 场景模板把整个场景放在 Three.js 中描述，由 THREESync 统一同步，见 `场景测试-方案B动态场景.md`。
+`asset(action:"list")` / `asset(action:"read")` 查看溯源与许可等级，`asset(action:"bind", projectId, assetId, target)` 绑定槽位。许可门禁：未声明许可证、专有/禁止商用等受限素材**默认禁止绑定渲染**，需 `rightsConfirmed:true`（仅应在人工确认授权后使用）。`environment` 槽位接受 HDRI：文件复制到 `scene/assets/`，再嵌入场景 HTML 的 data URL（Chrome 不允许 `file://` 页面 `fetch()` 同级文件），重建路径追踪场景后生效。`ground` 槽位用 `channel=albedo|roughness|normal` 接入 PBR 贴图。`character` 槽位接受 glTF/GLB：由 `src/gltf-bridge.bundle.js`（Three.js GLTFLoader + MuTracer UMD 的 `THREESync`）逐帧同步并做骨骼蒙皮；`prop` 槽位用 `anchor` 指定骨骼（如 `RightHand`），道具每帧跟随手部世界变换。`spec.pathtrace.animation`（clip / timeScale / loop / startOffset）决定时间映射并进入帧缓存指纹与 manifest；`qa(action:"report")` 新增运动帧比例指标。方案 B 场景模板把整个场景放在 Three.js 中描述，由 THREESync 统一同步，见 `场景测试-方案B动态场景.md`。
 
 工作台新增「素材」页，可查看所有素材的许可等级、来源与绑定状态。
 
 ## 意图规划层（P3）
 
-`plan.propose` 把 brief 编译成创作计划：三个候选结构、一个选定结构、benchmark dials、方法绑定、带秒数的时间线、可测检查项、预算和两个人工闸门。计划保存在项目的 `plan/` 目录。工作台「创作计划」页只读展示计划（三结构与检查项）；计划由智能体与人在对话中制定。智能体用 `plan.apply(projectId, planId, approvalToken)` 绑定计划后，再调用 `workflow.run` 执行。导演证据包也会把计划的检查项带上，供独立 critic 复核。
+`plan(action:"propose")` 把 brief 编译成创作计划：三个候选结构、一个选定结构、benchmark dials、方法绑定、带秒数的时间线、可测检查项、预算和两个人工闸门。计划保存在项目的 `plan/` 目录。工作台「创作计划」页只读展示计划（三结构与检查项）；计划由智能体与人在对话中制定。智能体用 `plan(action:"apply", projectId, planId, approvalToken)` 绑定计划后，再调用 `workflow(action:"run")` 执行。导演证据包也会把计划的检查项带上，供独立 critic 复核。
 
 ## 治理与性能（P4）
 
-- `spec.json` 有 zod schema（`src/schema.js`），`spec.set` 会先校验，错误字段被拒绝并给出路径；`spec.validate` 可单独检查并给建议性 warnings。
-- `qa.matrix` 生成可重复测试矩阵：机器项来自 QA/导演结论，人工项（失败/重开/暂停/手机）明确标 `unverified`，不冒充通过；结果同时写入 QA 报告与 `renders/<rev>/qa-matrix.json`。
-- `budget.estimate` 和工作台概览页展示帧数、时长、分辨率、方法与效果开销估算。
-- `deliver.manifest` 现在包含 methods、methodLibrary、plan、workflow jobs、qaMatrix、specSchemaVersion、facts 与既有 style/license 溯源。
+- `spec.json` 有 zod schema（`src/schema.js`），`spec(action:"set")` 会先校验，错误字段被拒绝并给出路径；`spec(action:"validate")` 可单独检查并给建议性 warnings。
+- `qa(action:"matrix")` 生成可重复测试矩阵：机器项来自 QA/导演结论，人工项（失败/重开/暂停/手机）明确标 `unverified`，不冒充通过；结果同时写入 QA 报告与 `renders/<rev>/qa-matrix.json`。
+- `budget(action:"estimate")` 和工作台概览页展示帧数、时长、分辨率、方法与效果开销估算。
+- `deliver(action:"manifest")` 现在包含 methods、methodLibrary、plan、workflow jobs、qaMatrix、specSchemaVersion、facts 与既有 style/license 溯源。
 
 ## 工作区结构
 
@@ -279,7 +286,7 @@ v0.5 起明确区分两条渲染路线：
 ├── _samples/                    CC0 音效（代码生成，含 LICENSE.txt）
 └── <projectId>/
     ├── project.json             stage / revision
-    ├── spec.json                唯一真源，可编辑
+    ├── spec.json                唯一真源，由智能体通过 MCP 修改
     ├── scene/index.html         renderAt(t) 程序
     ├── assets/
     ├── renders/<rev>/           out.mp4 / preview.mp4 / waveform.png / contact.png / audio.wav / qa.json
@@ -295,14 +302,14 @@ v0.5 起明确区分两条渲染路线：
 
 - 风格库可免费使用与转发，**禁止包装成课程或付费 skill 出售**；L/V/X 系列保留上游 MIT 署名。
 - 本产品商业化应落在工具、渲染算力和定制交付上，不转售风格库本身。
-- `deliver.manifest` 会列出每条风格的 license / upstream。
+- `deliver(action:"manifest")` 会列出每条风格的 license / upstream。
 
 ## MVP 已知限制
 
 - 只做 2D（HTML/CSS/SVG/Canvas/GSAP/GLSL）；Three.js/Blender 在 P1。
-- 不同画幅需在 `scene.build` 时按画幅重新编译；导出阶段不改画幅。
+- 不同画幅需在 `scene(action:"build")` 时按画幅重新编译；导出阶段不改画幅。
 - QA 无法自动判断"好不好看"，`notVerified` 字段会明确列出未验证项；必须人在工作台看片、听音。
-- 长渲染是异步 Job，客户端需轮询 `render.status`。
+- 长渲染是异步 Job，客户端需轮询 `render(action:"status")`。
 - 未内置 TTS、视频模型或图像模型。
 
 ## 开发
