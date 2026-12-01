@@ -38,7 +38,26 @@ ok(`candidate code rendered ${out.result.frames.length} frames, both changed`);
 if (!out.images.length || out.images[0].mimeType !== 'image/png') fail('comparison image missing');
 ok('before/after comparison image returned');
 if (!out.result.checks || typeof out.result.checks.layoutOk !== 'boolean') fail('cheap checks missing');
-ok('layout/contrast checks returned alongside images');
+if (typeof out.result.checks.sceneOk !== 'boolean' || typeof out.result.checks.deterministic !== 'boolean') fail('scene/determinism checks missing');
+if (typeof out.result.checks.specOk !== 'boolean' || typeof out.result.checks.allOk !== 'boolean') fail('spec/all checks missing');
+if (!out.result.checks.allOk) fail('valid candidate should pass all checks: ' + JSON.stringify(out.result.checks));
+ok('layout, contrast, scene, determinism and spec checks all returned');
+
+const badCode = scene('#00ff00').replace('window.renderAt=function(t){', 'window.renderAt=function(t){Math.random();');
+const bad = await whatIf(p.projectId, { code: badCode, times: [0.5], width: 320, height: 180, compare: false, checks: true });
+if (bad.result.checks.sceneOk !== false || bad.result.checks.allOk !== false) fail('forbidden Math.random should fail scene/all checks');
+if (!(bad.result.checks.sceneErrors || []).some(e => /RANDOM|random/i.test(JSON.stringify(e)))) fail('scene error should name the random rule');
+ok('a bad candidate is rejected by scene validation inside the fast loop');
+
+const patched = await whatIf(p.projectId, {
+  patches: [{ find: '#ff0000', replace: '#00ff00' }], times: [0.5], width: 320, height: 180,
+  compare: true, checks: false
+});
+if (patched.result.mode !== 'candidate-code-patches' || !patched.result.patches?.[0]?.changed) fail('patch mode did not apply the patch');
+if (!patched.result.changed?.[0]) fail('patched frame should differ from saved scene');
+const stillSaved = await store.readProjectFile(p.projectId, 'scene/index.html');
+if (!stillSaved.includes('#ff0000') || stillSaved.includes('#00ff00')) fail('patch preview leaked into the saved scene');
+ok('literal patches preview candidate without resending full code or writing the project');
 
 const after = await store.getProject(p.projectId);
 const afterHtml = await store.readProjectFile(p.projectId, 'scene/index.html');
@@ -54,6 +73,22 @@ if (!specOnly.result.ok || specOnly.result.mode !== 'candidate-spec') fail('spec
 const finalSpec = (await store.getProject(p.projectId)).spec;
 if (finalSpec.title !== 'preview loop') fail('spec edit leaked into project');
 ok('candidate spec edits previewed without writing');
+
+const ann = await import('../src/annotations.js');
+const note = await ann.addAnnotation(p.projectId, { t: 1.25, text: '这里的颜色不对', scope: 'visual', region: { x: 0.5, y: 0.5 } });
+const focused = await whatIf(p.projectId, {
+  annotationId: note.annotation.id, code: scene('#ffcc00'), width: 320, height: 180, compare: true, checks: false
+});
+if (focused.result.reviewNote?.id !== note.annotation.id || !focused.result.times.includes(1.25)) fail('annotationId did not focus the preview');
+if (!focused.images.some(i => /review region/.test(i.label || ''))) fail('region crop missing for a picture note');
+ok('review-fix preview focuses the exact note time and crops the pointed region');
+
+const { visualizeScore } = await import('../src/audio-preview.js');
+const sound = await visualizeScore(p.projectId, { width: 480, height: 240 });
+if (!sound.result.ok || typeof sound.result.loudness?.peakDb !== 'number') fail('score visualization missing loudness data');
+if (sound.images.length < 2 || sound.images.some(i => i.mimeType !== 'image/png')) fail('spectrogram/waveform images missing');
+if (!Array.isArray(sound.result.sections) || typeof sound.result.events !== 'number') fail('score structure missing');
+ok('score visualized as spectrogram + waveform + measured loudness without writing project');
 
 void tools;
 await fsp.rm(ws, { recursive: true, force: true });

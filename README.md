@@ -21,6 +21,10 @@
 - 传候选场景代码（`code`，完整 HTML）或候选规格改动（`specEdits`，如 `{path:"shots.s01.text", value:"..."}`），加几个时间点。
 - 系统在临时项目里渲染这些帧，返回与当前版本的**并排对比图**、候选帧图片、每帧 sha256 是否变化，以及 `layoutOk` / `contrastOk` 和具体违规项。
 - **不写项目、不产生 revision**，可以反复试。满意后再用 `scene(build)` 或 `spec(set)` 正式落盘一次，再看 `preview(stills)`，最后才 `render(start)`。
+- `whatif` 可传 `patches:[{find,replace}]` 对已保存的场景代码做局部替换，不必每次重发整段 HTML；满意后用 `scene(action:"patch-code")` 用同一组补丁落盘一次。
+- `whatif(annotationId)` 围绕某条点评：自动包含它的精确时刻、返回修复前后对照图和人指的画面区域裁图；`apply-review` 提示词据此在 resolve 前检查这条点评自身的帧。
+- `score(action:"visualize")` 让无法试听的 agent "看见"声音：返回频谱图、波形图，以及 RMS/峰值、段落与事件数等测量值。
+- `whatif(checks:true)` 一次跑齐布局、对比度、场景静态校验、确定性双渲染与 spec 校验，返回 `allOk`。
 - 提示词 `fast-iterate` 把这个循环直接交给 agent。
 
 自定义场景用 `code`；规格改动只对 template 场景直接生效，自定义场景的代码若不读 spec，改规格不会改变画面，工具会在返回值里说明。`npm run check:preview` 验证临时预览不污染项目。

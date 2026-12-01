@@ -44,7 +44,8 @@ import { verifyRender, readVerify } from './verify.js';
 import { lintProject } from './lint.js';
 import { readTimeline, editTimeline } from './timeline.js';
 import { checkTextLayout } from './layout.js';
-import { whatIf } from './preview-loop.js';
+import { whatIf, applyCodePatches } from './preview-loop.js';
+import { visualizeScore } from './audio-preview.js';
 import { addAnnotation, listAnnotations, resolveAnnotation, buildFixCards, updateAnnotation, deleteAnnotation } from './annotations.js';
 import { reproduceRender } from './reproduce.js';
 import { breakdownReference, probeAudio } from './video.js';
@@ -187,7 +188,7 @@ const WRITE_TOOLS = new Set([
   'project.create', 'project.fork',
   'plan.storyboard', 'plan.propose', 'plan.apply',
   'spec.set', 'spec.timeline', 'spec.captions', 'feedback.annotate', 'feedback.resolve', 'feedback.update', 'feedback.delete',
-  'scene.build', 'scene.patch',
+  'scene.build', 'scene.patch', 'scene.patch-code',
   'render.start',
   'qa.report',
   'deliver.export',
@@ -707,6 +708,27 @@ export async function registerTools(server) {
     inputSchema: { projectId: z.string() }
   }, wrap(async ({ projectId }) => pack(await validateScene(projectId))));
 
+  defineTool('scene.patch-code', {
+    description: 'Apply the same literal find/replace patches used by preview.whatif to the saved custom scene and persist once with a new revision. Prefer previewing patches first.',
+    inputSchema: {
+      projectId: z.string(),
+      patches: z.array(z.object({ find: z.string().min(1), replace: z.string(), all: z.boolean().optional() })).min(1),
+      note: z.string().optional()
+    }
+  }, wrap(async ({ projectId, patches, note }) => {
+    const saved = await readProjectFile(projectId, 'scene/index.html').catch(() => null);
+    if (!saved) throw Object.assign(new Error('no scene to patch'), { code: 'NO_SCENE' });
+    const { code, applied } = applyCodePatches(saved, patches);
+    if (!applied.some(a => a.changed)) throw Object.assign(new Error('none of the patches matched'), { code: 'NO_MATCH', applied: false });
+    await writeProjectFile(projectId, 'scene/index.html', code);
+    const meta = await getProject(projectId);
+    const spec = JSON.parse(JSON.stringify(meta.spec || {}));
+    spec.sceneMode = 'custom';
+    await saveSpec(projectId, spec, note || 'scene.patch-code');
+    const revision = await nextRevision(projectId, note || `scene.patch-code (${applied.filter(a => a.changed).length} patches)`);
+    return pack(withNext(projectId, { projectId, revision, applied, sceneMode: 'custom' }));
+  }));
+
   defineTool('scene.patch', {
     description: 'Fine-grained scene edit by semantic anchor (shotId/elementId) or literal match. Creates a new revision and returns preview frames.',
     inputSchema: {
@@ -750,12 +772,16 @@ export async function registerTools(server) {
     inputSchema: {
       projectId: z.string(),
       code: z.string().optional().describe('candidate full custom scene HTML with window.renderAt(t)'),
+      patches: z.array(z.object({
+        find: z.string().min(1), replace: z.string(), all: z.boolean().optional()
+      })).optional().describe('literal find/replace patches applied to the saved scene HTML — avoids resending the whole file'),
       specEdits: z.array(z.object({ path: z.string(), value: z.any() })).optional().describe('candidate spec changes, e.g. {path:"shots.s01.text", value:"..."}'),
       times: z.array(z.number()).optional(),
       width: z.number().min(160).max(1920).optional(),
       height: z.number().min(90).max(1080).optional(),
       compare: z.boolean().optional(),
-      checks: z.boolean().optional()
+      checks: z.boolean().optional(),
+      annotationId: z.string().optional().describe('focus the preview on this review note: include its exact time and return a crop of its picture region')
     }
   }, wrap(async (a) => {
     const { result, images } = await whatIf(a.projectId, a);
@@ -1057,6 +1083,19 @@ export async function registerTools(server) {
     if (chosen === undefined) throw Object.assign(new Error('Provide preset or value'), { code: 'SCORE_MISSING' });
     const r = await applySpecChange(projectId, `score.set ${preset || p}`, spec => setPath(spec, p, chosen), Number(meta.spec?.duration || 15) * 0.35);
     return pack(withNext(projectId, { projectId, ...r, path: p, score: chosen }), r.preview);
+  }));
+
+  defineTool('score.visualize', {
+    description: 'Hear-by-seeing: synthesize the score and return a spectrogram, waveform and measured loudness/section data so a text-only agent can judge the sound. No project write.',
+    inputSchema: {
+      projectId: z.string(),
+      scoreEdits: z.array(z.object({ path: z.string(), value: z.any() })).optional(),
+      width: z.number().min(320).max(2000).optional(),
+      height: z.number().min(160).max(1200).optional()
+    }
+  }, wrap(async (a) => {
+    const { result, images } = await visualizeScore(a.projectId, a);
+    return pack(result, images);
   }));
 
   defineTool('score.preview', {
@@ -1909,7 +1948,7 @@ function facetCounts(items, values) {
     messages: [{ role: 'user', content: { type: 'text', text: [
       `You are iterating on the scene of project ${projectId}. A full render is slow; do not use render.start while experimenting.`,
       'Loop: (1) write a candidate change; (2) call preview(action:"whatif", projectId, code or specEdits, times:[3-5 representative moments], compare:true, checks:true); (3) look at the returned before/after image and the candidate frames; (4) read layoutOk/contrastOk and their violations; (5) adjust and repeat.',
-      'whatif never writes to the project and creates no revision, so you can try as many candidates as needed. For a custom scene, pass full HTML in `code`. For a template scene, pass `specEdits` such as {path:"shots.s01.text", value:"..."}.',
+      'whatif never writes to the project and creates no revision, so you can try as many candidates as needed. For a custom scene, prefer `patches` [{find,replace}] over resending full code; persist the exact same patches with scene(action:"patch-code"). For a template scene, pass `specEdits`. Keep checks:true so layout, contrast, scene validity, determinism and spec are all checked in the same call.',
       'When the frames are good, persist exactly once with scene(action:"build", mode:"custom", code:...) or spec(action:"set"), then run preview(action:"stills") for a final look and only then render(action:"start").',
       'If layout or contrast checks fail, fix them in the candidate before persisting. Do not ask the human to review every experiment.'
     ].join('\n') } }]
@@ -1963,6 +2002,7 @@ function facetCounts(items, values) {
     messages: [{ role: 'user', content: { type: 'text', text: [
       `Read video://projects/${projectId}/review. The notes come from a human who watched and listened. Each note has a scope: visual, audio, or both.`,
       'For each open note: (1) check its scope; (2) for visual/both read the shot at its time and region, for audio/both listen to the sound at that time via score.preview or the rendered audio; (3) choose the smallest change that answers it (spec.captions, spec(timeline) for timing/transition/layout/shape/camera, look.set, scene.patch as a last resort); (3) respect every item in its fix card mustNotChange; (4) do not change things the note did not ask for.',
+      'To check a fix before committing it, call preview(action:"whatif", projectId, annotationId, code or specEdits, compare:true, checks:true). It renders the exact time of the note, returns before/after frames, a crop of the region the human pointed at, and all cheap checks. Only resolve a note once its own frames look right.',
       'Then: scene.build if the scene changed, render.start, qa.report, verify.lint runtime, verify.reproduce, and preview.stills at the noted times.',
       'Finally resolve each note with feedback(action:"resolve", id, status:"resolved", resolution:"<what you changed and why>"). Do not ask the human to edit the project; they only review.'
     ].join('\n') } }]

@@ -11,9 +11,26 @@ import { compileScene } from './compiler.js';
 import { loadProjectFont } from './fonts.js';
 import { renderStills } from './renderer.js';
 import { checkTextLayout, checkTextContrast } from './layout.js';
+import { validateScene } from './validator.js';
+import { validateSpec } from './schema.js';
+import { readAnnotations } from './annotations.js';
 
 function fail(code, message, extra = {}) {
   return Object.assign(new Error(message), { code, ...extra });
+}
+
+/** Apply literal find/replace patches to scene code, in order. */
+export function applyCodePatches(code, patches = []) {
+  let out = String(code || '');
+  const applied = [];
+  for (const p of patches || []) {
+    if (!p || typeof p.find !== 'string' || !p.find) throw fail('BAD_PATCH', 'each patch needs a non-empty find string');
+    const before = out;
+    const replacement = String(p.replace ?? '');
+    out = p.all ? out.split(p.find).join(replacement) : out.replace(p.find, replacement);
+    applied.push({ find: p.find.slice(0, 80), changed: out !== before });
+  }
+  return { code: out, applied };
 }
 
 function applyEdits(spec, edits) {
@@ -37,6 +54,27 @@ async function linkAssets(fromDir, toDir) {
       await fsp.symlink(src, dst, 'dir');
     } catch { /* no assets to share */ }
   }
+}
+
+async function cropAround(data, mimeType, region, width, height) {
+  if (!region) return null;
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  try {
+    const page = await browser.newPage();
+    const src = `data:${mimeType};base64,${data}`;
+    return await page.evaluate(async ({ src, region, width, height }) => {
+      const img = new Image(); img.src = src; await img.decode();
+      const span = 0.34, x0 = Math.max(0, Math.min(1 - span, region.x - span / 2));
+      const y0 = Math.max(0, Math.min(1 - span, region.y - span / 2));
+      const sx = Math.round(x0 * img.width), sy = Math.round(y0 * img.height);
+      const sw = Math.round(span * img.width), sh = Math.round(span * img.height);
+      const out = document.createElement('canvas'); out.width = width; out.height = height;
+      const ctx = out.getContext('2d'); ctx.drawImage(img, sx, sy, sw, sh, 0, 0, width, height);
+      ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(width / 2, height / 2, Math.min(width, height) * 0.08, 0, 6.283); ctx.stroke();
+      return out.toDataURL('image/png').split(',')[1];
+    }, { src, region, width, height });
+  } finally { await browser.close(); }
 }
 
 async function composeComparison(before, after, width) {
@@ -63,12 +101,21 @@ async function composeComparison(before, after, width) {
  * machine-readable checks so a text-only agent can reason about the result.
  */
 export async function whatIf(projectId, {
-  code = null, specEdits = [], times = [], width = 640, height = 360,
-  compare = true, checks = true
+  code = null, patches = [], specEdits = [], times = [], width = 640, height = 360,
+  compare = true, checks = true, annotationId = null
 } = {}) {
   const meta = await getProject(projectId);
   const baseSpec = meta.spec || {};
   const dur = Number(baseSpec.duration || 15);
+  let reviewNote = null;
+  if (annotationId) {
+    const all = await readAnnotations(projectId);
+    const note = all.find(a => a.id === annotationId);
+    if (!note) throw fail('ANNOTATION_NOT_FOUND', `no annotation ${annotationId}`);
+    reviewNote = { id: note.id, t: note.t, text: note.text, scope: note.scope || 'both', region: note.region, status: note.status };
+    if (!times.length) times = [note.t];
+    else if (!times.some(t => Math.abs(t - note.t) < 0.01)) times = [note.t, ...times];
+  }
   const ts = (times.length ? times : [dur * 0.2, dur * 0.5, dur * 0.8])
     .map(t => Math.max(0, Math.min(dur, Number(t))))
     .filter(Number.isFinite);
@@ -81,9 +128,15 @@ export async function whatIf(projectId, {
   try {
     await linkAssets(meta.dir, scratchDir);
     const font = await loadProjectFont(projectId).catch(() => null);
-    let html;
+    let html, patchReport = null;
     if (code) {
       html = String(code);
+    } else if (patches.length) {
+      const saved = await readProjectFile(projectId, 'scene/index.html').catch(() => null);
+      if (!saved) throw fail('NO_SCENE', 'no saved scene to patch');
+      const patched = applyCodePatches(saved, patches);
+      html = patched.code;
+      patchReport = patched.applied;
     } else if (specEdits.length && String(candidateSpec.sceneMode || baseSpec.sceneMode || '') !== 'custom') {
       html = compileScene(candidateSpec, { font, width, height });
     } else {
@@ -98,8 +151,9 @@ export async function whatIf(projectId, {
 
     const result = {
       ok: true, projectId, scratchProjectId: sid, revision: meta.revision,
-      mode: code ? 'candidate-scene-code' : specEdits.length ? 'candidate-spec' : 'saved-scene',
-      times: ts, frames: after.map(f => ({ t: f.t, sha256: f.sha256 })),
+      mode: code ? 'candidate-scene-code' : patches.length ? 'candidate-code-patches' : specEdits.length ? 'candidate-spec' : 'saved-scene',
+      patches: patchReport,
+      times: ts, reviewNote, frames: after.map(f => ({ t: f.t, sha256: f.sha256 })),
       changed: before.length ? after.map((f, i) => before[i]?.sha256 !== f.sha256) : null,
       note: specEdits.length && String(candidateSpec.sceneMode || baseSpec.sceneMode || '') === 'custom'
         ? 'Custom scene code was reused; spec edits only affect the picture if the scene reads spec. Nothing was written.'
@@ -109,16 +163,33 @@ export async function whatIf(projectId, {
     if (checks) {
       const layout = await checkTextLayout(sid, { times: ts, width, height }).catch(() => null);
       const contrast = await checkTextContrast(sid, { times: ts, width, height }).catch(() => null);
+      const sceneCheck = await validateScene(sid, { runtime: true }).catch(() => null);
+      const specCheck = validateSpec(candidateSpec);
       result.checks = {
         layoutOk: layout?.ok ?? null,
         layoutViolations: (layout?.violations || []).slice(0, 12),
         contrastOk: contrast?.ok ?? null,
-        contrastViolations: (contrast?.violations || []).slice(0, 12)
+        contrastViolations: (contrast?.violations || []).slice(0, 12),
+        sceneOk: sceneCheck ? sceneCheck.errors.length === 0 : null,
+        sceneErrors: (sceneCheck?.errors || []).slice(0, 12),
+        sceneWarnings: (sceneCheck?.warnings || []).slice(0, 8),
+        deterministic: sceneCheck?.determinism?.ok ?? null,
+        specOk: !specCheck.errors.length,
+        specErrors: (specCheck.errors || []).slice(0, 8),
+        allOk: (layout?.ok ?? false) && (contrast?.ok ?? false) &&
+          (sceneCheck ? sceneCheck.errors.length === 0 : false) && !specCheck.errors.length
       };
     }
     const comparisonPng = await composeComparison(before, after, width).catch(() => null);
     const images = [];
     if (comparisonPng) images.push({ data: comparisonPng, mimeType: 'image/png', label: 'before / after comparison' });
+    if (reviewNote?.region) {
+      const idx = after.findIndex(f => Math.abs(f.t - reviewNote.t) < 0.01);
+      if (idx >= 0) {
+        const crop = await cropAround(after[idx].data, after[idx].mimeType, reviewNote.region, width, height).catch(() => null);
+        if (crop) images.push({ data: crop, mimeType: 'image/png', label: `review region at t=${reviewNote.t}` });
+      }
+    }
     for (const f of after) images.push({ data: f.data, mimeType: f.mimeType, label: `candidate t=${f.t}` });
     return { result, images };
   } finally {
