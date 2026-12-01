@@ -29,6 +29,13 @@ export function evalCamera(shot = {}, local = 0, t = 0) {
   x = Math.max(-maxOff, Math.min(maxOff, x + dx));
   y = Math.max(-maxOff, Math.min(maxOff, y + dy));
   rot = Math.max(-8, Math.min(8, rot));
+  // When the camera rotates, zoom in enough so the rotated frame still covers
+  // the canvas; otherwise the background edge swings into view.
+  if (Math.abs(rot) > 0.2) {
+    const rad = Math.abs(rot) * Math.PI / 180;
+    const need = Math.cos(rad) + Math.sin(rad);
+    zoom = Math.max(zoom, Math.min(1.45, need * 1.012));
+  }
   return { x, y, zoom, rot, move };
 }
 
